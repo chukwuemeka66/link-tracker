@@ -102,8 +102,12 @@ WAL_HASH=""
 WAL_HEADER=""
 if [ -n "$WAL_NAME" ]; then
 	WAL_PRESENT=true
-	WAL_SIZE=$(stat -c '%s' "$WORK_DIR/database.db-wal")
-	WAL_HASH=$(sha256sum "$WORK_DIR/database.db-wal" | awk '{print $1}')
+	WAL_SIZE=$(jq -er --arg name "$WAL_NAME" '
+		.files[] | select(.name == $name) | .size
+	' "$MANIFEST")
+	WAL_HASH=$(jq -er --arg name "$WAL_NAME" '
+		.files[] | select(.name == $name) | .sha256
+	' "$MANIFEST")
 	WAL_HEADER=$(od -An -v -tx1 -N32 "$WORK_DIR/database.db-wal" | tr -d ' \n')
 fi
 
@@ -112,8 +116,12 @@ SHM_SIZE=0
 SHM_HASH=""
 if [ -n "$SHM_NAME" ]; then
 	SHM_PRESENT=true
-	SHM_SIZE=$(stat -c '%s' "$WORK_DIR/database.db-shm")
-	SHM_HASH=$(sha256sum "$WORK_DIR/database.db-shm" | awk '{print $1}')
+	SHM_SIZE=$(jq -er --arg name "$SHM_NAME" '
+		.files[] | select(.name == $name) | .size
+	' "$MANIFEST")
+	SHM_HASH=$(jq -er --arg name "$SHM_NAME" '
+		.files[] | select(.name == $name) | .sha256
+	' "$MANIFEST")
 fi
 
 FORMAT=$(jq -r '.format' "$MANIFEST")
