@@ -37,7 +37,7 @@ esac
 rm -rf "$WORK_DIR"
 mkdir -p "$WORK_DIR"
 
-for name in $(jq -r '.files[].name' "$MANIFEST"); do
+jq -r '.files[].name' "$MANIFEST" | while IFS= read -r name; do
 	case "$name" in
 		*/*|*\\*|acquisition.json) fail "unsafe archive file name: $name" ;;
 	esac
