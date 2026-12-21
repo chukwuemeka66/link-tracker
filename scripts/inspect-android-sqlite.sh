@@ -22,6 +22,7 @@ fi
 
 mkdir -p "$(dirname -- "$OUTPUT_DIR")"
 mkdir "$OUTPUT_DIR"
+OUTPUT_DIR=$(CDPATH= cd -- "$OUTPUT_DIR" && pwd -P)
 chmod 0777 "$OUTPUT_DIR"
 
 docker build \

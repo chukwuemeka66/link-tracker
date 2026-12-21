@@ -35,7 +35,7 @@ Inspect an archive without allowing the container to access the network or
 modify the mounted acquisition:
 
 ```sh
-scripts/inspect-android-sqlite.sh \
+sh scripts/inspect-android-sqlite.sh \
   /isolated/acquisition/messages \
   /isolated/reports/messages
 ```
