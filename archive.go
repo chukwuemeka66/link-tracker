@@ -182,9 +182,7 @@ func ArchiveAndroidSQLiteWithOptions(databasePath, destinationDir string, option
 	return manifest, nil
 }
 
-func copyAcquisitionFile(sourcePath, destinationDir, kind string) (AcquisitionFile, error) {
-	return copyAcquisitionFileWithOptions(sourcePath, destinationDir, kind, false, nil, nil)
-}
+
 
 func copyAcquisitionFileWithOptions(
 	sourcePath, destinationDir, kind string,
