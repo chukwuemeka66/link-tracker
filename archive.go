@@ -9,26 +9,55 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"time"
 )
 
 type AcquisitionFile struct {
-	Kind   string `json:"kind"`
-	Name   string `json:"name"`
-	Size   int64  `json:"size"`
-	SHA256 string `json:"sha256"`
+	Kind         string `json:"kind"`
+	Name         string `json:"name"`
+	Size         int64  `json:"size"`
+	SHA256       string `json:"sha256"`
+	PreSize      int64  `json:"pre_size"`
+	PostSize     int64  `json:"post_size"`
+	PreMtimeNS   int64  `json:"pre_mtime_ns"`
+	PostMtimeNS  int64  `json:"post_mtime_ns"`
+	CopyMS       int64  `json:"copy_ms"`
+	StreamSHA256 string `json:"stream_sha256"`
+	VerifySHA256 string `json:"verify_sha256,omitempty"`
+	HashMatch    *bool  `json:"hash_match,omitempty"`
 }
 
 type AcquisitionManifest struct {
-	Format     string            `json:"format"`
-	AcquiredAt time.Time         `json:"acquired_at"`
-	Source     string            `json:"source"`
-	Files      []AcquisitionFile `json:"files"`
+	Format                  string            `json:"format"`
+	AcquiredAt              time.Time         `json:"acquired_at"`
+	Source                  string            `json:"source"`
+	Files                   []AcquisitionFile `json:"files"`
+	WALPresent              bool              `json:"wal_present"`
+	SHMPresent              bool              `json:"shm_present"`
+	WALSize                 int64             `json:"wal_size"`
+	SHMSize                 int64             `json:"shm_size"`
+	WALToDBRatio            float64           `json:"wal_to_db_ratio"`
+	MissingOptionalSidecars []string          `json:"missing_optional_sidecars"`
+	AgentID                 string            `json:"agent_id,omitempty"`
+	HostOS                  string            `json:"host_os"`
+	StagingDir              string            `json:"staging_dir"`
+	PublishMode             string            `json:"publish_mode"`
+	Errors                  []string          `json:"errors"`
+}
+
+type ArchiveOptions struct {
+	StrictVerify bool
+	AgentID      string
 }
 
 // ArchiveAndroidSQLite copies a database and its optional WAL/SHM sidecars into
 // a new directory, hashes every copied file, and writes acquisition.json.
 func ArchiveAndroidSQLite(databasePath, destinationDir string) (AcquisitionManifest, error) {
+	return ArchiveAndroidSQLiteWithOptions(databasePath, destinationDir, ArchiveOptions{})
+}
+
+func ArchiveAndroidSQLiteWithOptions(databasePath, destinationDir string, options ArchiveOptions) (AcquisitionManifest, error) {
 	if databasePath == "" {
 		return AcquisitionManifest{}, fmt.Errorf("database path is required")
 	}
@@ -56,6 +85,19 @@ func ArchiveAndroidSQLite(databasePath, destinationDir string) (AcquisitionManif
 		return AcquisitionManifest{}, fmt.Errorf("create destination parent: %w", err)
 	}
 
+	if err := os.Mkdir(destinationDir, 0700); err != nil {
+		if errors.Is(err, os.ErrExist) {
+			return AcquisitionManifest{}, fmt.Errorf("destination already exists: %s", destinationDir)
+		}
+		return AcquisitionManifest{}, fmt.Errorf("reserve destination: %w", err)
+	}
+	cleanupDestination := true
+	defer func() {
+		if cleanupDestination {
+			_ = os.RemoveAll(destinationDir)
+		}
+	}()
+
 	tempDir, err := os.MkdirTemp(parentDir, "."+filepath.Base(destinationDir)+".tmp-")
 	if err != nil {
 		return AcquisitionManifest{}, fmt.Errorf("create temporary archive: %w", err)
@@ -77,19 +119,44 @@ func ArchiveAndroidSQLite(databasePath, destinationDir string) (AcquisitionManif
 	}
 
 	manifest := AcquisitionManifest{
-		Format:     "android-sqlite",
-		AcquiredAt: time.Now().UTC(),
-		Source:     databasePath,
+		Format:                  "android-sqlite",
+		AcquiredAt:              time.Now().UTC(),
+		Source:                  databasePath,
+		MissingOptionalSidecars: []string{},
+		AgentID:                 options.AgentID,
+		HostOS:                  runtime.GOOS,
+		StagingDir:              tempDir,
+		PublishMode:             "atomic-rename",
+		Errors:                  []string{},
+	}
+	if runtime.GOOS == "windows" {
+		manifest.PublishMode = "rename-with-reservation"
 	}
 	for _, source := range sources {
-		file, err := copyAcquisitionFile(source.path, tempDir, source.kind)
+		file, err := copyAcquisitionFileWithOptions(source.path, tempDir, source.kind, options.StrictVerify, nil, nil)
 		if err != nil {
 			if source.kind != "database" && errors.Is(err, os.ErrNotExist) {
+				manifest.MissingOptionalSidecars = append(manifest.MissingOptionalSidecars, source.kind)
 				continue
 			}
 			return AcquisitionManifest{}, err
 		}
 		manifest.Files = append(manifest.Files, file)
+		switch source.kind {
+		case "database":
+			if file.Size > 0 {
+				manifest.WALToDBRatio = float64(manifest.WALSize) / float64(file.Size)
+			}
+		case "wal":
+			manifest.WALPresent = true
+			manifest.WALSize = file.Size
+		case "shm":
+			manifest.SHMPresent = true
+			manifest.SHMSize = file.Size
+		}
+	}
+	if manifest.WALPresent && manifest.Files[0].Size > 0 {
+		manifest.WALToDBRatio = float64(manifest.WALSize) / float64(manifest.Files[0].Size)
 	}
 
 	manifestPath := filepath.Join(tempDir, "acquisition.json")
@@ -102,14 +169,29 @@ func ArchiveAndroidSQLite(databasePath, destinationDir string) (AcquisitionManif
 		return AcquisitionManifest{}, fmt.Errorf("write acquisition manifest: %w", err)
 	}
 
+	if runtime.GOOS == "windows" {
+		if err := os.Remove(destinationDir); err != nil {
+			return AcquisitionManifest{}, fmt.Errorf("release destination reservation: %w", err)
+		}
+	}
 	if err := os.Rename(tempDir, destinationDir); err != nil {
 		return AcquisitionManifest{}, fmt.Errorf("publish acquisition archive: %w", err)
 	}
 	cleanupTemp = false
+	cleanupDestination = false
 	return manifest, nil
 }
 
 func copyAcquisitionFile(sourcePath, destinationDir, kind string) (AcquisitionFile, error) {
+	return copyAcquisitionFileWithOptions(sourcePath, destinationDir, kind, false, nil, nil)
+}
+
+func copyAcquisitionFileWithOptions(
+	sourcePath, destinationDir, kind string,
+	strictVerify bool,
+	beforeCopy func() error,
+	afterCopy func(string) error,
+) (AcquisitionFile, error) {
 	source, err := os.Open(sourcePath)
 	if err != nil {
 		return AcquisitionFile{}, fmt.Errorf("open %s source %s: %w", kind, sourcePath, err)
@@ -130,15 +212,35 @@ func copyAcquisitionFile(sourcePath, destinationDir, kind string) (AcquisitionFi
 	if err != nil {
 		return AcquisitionFile{}, fmt.Errorf("create archived %s file: %w", kind, err)
 	}
+	success := false
+	defer func() {
+		if !success {
+			_ = destination.Close()
+			_ = os.Remove(destinationPath)
+		}
+	}()
+
+	if beforeCopy != nil {
+		if err := beforeCopy(); err != nil {
+			return AcquisitionFile{}, fmt.Errorf("prepare %s copy: %w", kind, err)
+		}
+	}
 
 	hash := sha256.New()
+	started := time.Now()
 	written, copyErr := io.Copy(io.MultiWriter(destination, hash), source)
+	copyDuration := time.Since(started)
 	closeErr := destination.Close()
 	if copyErr != nil {
 		return AcquisitionFile{}, fmt.Errorf("copy %s source: %w", kind, copyErr)
 	}
 	if closeErr != nil {
 		return AcquisitionFile{}, fmt.Errorf("close archived %s file: %w", kind, closeErr)
+	}
+	if afterCopy != nil {
+		if err := afterCopy(destinationPath); err != nil {
+			return AcquisitionFile{}, fmt.Errorf("post-copy %s hook: %w", kind, err)
+		}
 	}
 
 	afterInfo, err := source.Stat()
@@ -149,21 +251,35 @@ func copyAcquisitionFile(sourcePath, destinationDir, kind string) (AcquisitionFi
 		return AcquisitionFile{}, fmt.Errorf("%s source changed during acquisition", kind)
 	}
 
-	copiedHash, err := hashFile(destinationPath)
-	if err != nil {
-		return AcquisitionFile{}, fmt.Errorf("hash archived %s file: %w", kind, err)
-	}
 	sourceHash := hex.EncodeToString(hash.Sum(nil))
-	if copiedHash != sourceHash {
-		return AcquisitionFile{}, fmt.Errorf("archived %s hash does not match source", kind)
+	file := AcquisitionFile{
+		Kind:         kind,
+		Name:         name,
+		Size:         written,
+		SHA256:       sourceHash,
+		PreSize:      sourceInfo.Size(),
+		PostSize:     afterInfo.Size(),
+		PreMtimeNS:   sourceInfo.ModTime().UnixNano(),
+		PostMtimeNS:  afterInfo.ModTime().UnixNano(),
+		CopyMS:       copyDuration.Milliseconds(),
+		StreamSHA256: sourceHash,
 	}
 
-	return AcquisitionFile{
-		Kind:   kind,
-		Name:   name,
-		Size:   written,
-		SHA256: sourceHash,
-	}, nil
+	if strictVerify {
+		copiedHash, err := hashFile(destinationPath)
+		if err != nil {
+			return AcquisitionFile{}, fmt.Errorf("hash archived %s file: %w", kind, err)
+		}
+		match := copiedHash == sourceHash
+		file.VerifySHA256 = copiedHash
+		file.HashMatch = &match
+		if !match {
+			return AcquisitionFile{}, fmt.Errorf("archived %s hash does not match source", kind)
+		}
+	}
+
+	success = true
+	return file, nil
 }
 
 func hashFile(path string) (string, error) {
