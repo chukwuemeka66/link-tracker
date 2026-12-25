@@ -29,6 +29,45 @@ The destination directory must not already exist. The archive contains the
 copied database files and `acquisition.json`, which records each file's size and
 SHA-256 hash. The database is required; WAL and SHM sidecars are optional.
 
+Each manifest and file receives an EWMA z-score anomaly result. The baseline is
+keyed by agent ID, host OS, and mount namespace. Set `WazuhLogPath` in
+`ArchiveOptions` (or the `WAZUH_LOG_PATH` environment variable) to append a
+newline-delimited JSON event for both successful and failed acquisitions:
+
+```go
+manifest, err := ArchiveAndroidSQLiteWithOptions(
+	"/path/to/messages.db",
+	"/isolated/acquisition/messages",
+	ArchiveOptions{
+		AgentID:      "agent-1",
+		WazuhLogPath: "/var/ossec/logs/alerts/android-sqlite.json",
+	},
+)
+```
+
+The event uses the exact `integration`, `event_type`, manifest/checksum,
+provenance, file-integrity, and `ml` fields shown in the Wazuh contract. It
+also includes the acquisition manifest and Ollama triage on success.
+
+For deterministic localhost Ollama triage, configure an endpoint and model:
+
+```go
+manifest, err := ArchiveAndroidSQLiteWithOptions(
+	"/path/to/messages.db",
+	"/isolated/acquisition/messages",
+	ArchiveOptions{
+		OllamaEndpoint: "http://127.0.0.1:11434",
+		OllamaModel:    "llama3.2:3b",
+		OllamaTimeout:  15 * time.Second,
+	},
+)
+```
+
+The endpoint must use `localhost` or a loopback IP. The request contains only
+the compact manifest summary and an enforced JSON schema; the model cannot
+decide hash validity. Its `requires_human_review` result is overridden to true
+when anomaly quarantine or acquisition errors require review.
+
 ## Read-only container inspection
 
 Inspect an archive without allowing the container to access the network or

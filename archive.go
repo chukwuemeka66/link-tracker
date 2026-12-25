@@ -11,23 +11,27 @@ import (
 	"os/user"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"time"
 )
 
 type AcquisitionFile struct {
-	Kind           string  `json:"kind"`
-	Name           string  `json:"name"`
-	Size           int64   `json:"size"`
-	SHA256         string  `json:"sha256"`
-	PreSize        int64   `json:"pre_size"`
-	PostSize       int64   `json:"post_size"`
-	PreMtimeNS     int64   `json:"pre_mtime_ns"`
-	PostMtimeNS    int64   `json:"post_mtime_ns"`
-	CopyDurationMS int64   `json:"copy_duration_ms"`
-	BytesPerSec    float64 `json:"bytes_per_sec"`
-	StreamSHA256   string  `json:"stream_sha256"`
-	VerifySHA256   string  `json:"verify_sha256,omitempty"`
-	HashMatchBool  *bool   `json:"hash_match_bool,omitempty"`
+	Kind                  string  `json:"kind"`
+	Name                  string  `json:"name"`
+	Size                  int64   `json:"size"`
+	SHA256                string  `json:"sha256"`
+	PreSize               int64   `json:"pre_size"`
+	PostSize              int64   `json:"post_size"`
+	PreMtimeNS            int64   `json:"pre_mtime_ns"`
+	PostMtimeNS           int64   `json:"post_mtime_ns"`
+	CopyDurationMS        int64   `json:"copy_duration_ms"`
+	BytesPerSec           float64 `json:"bytes_per_sec"`
+	StreamSHA256          string  `json:"stream_sha256"`
+	VerifySHA256          string  `json:"verify_sha256,omitempty"`
+	HashMatchBool         *bool   `json:"hash_match_bool,omitempty"`
+	AnomalyScore          float64 `json:"anomaly_score"`
+	ModelVersion          string  `json:"model_version"`
+	QuarantineRecommended bool    `json:"quarantine_recommended"`
 }
 
 type AcquisitionManifest struct {
@@ -53,6 +57,11 @@ type AcquisitionManifest struct {
 	OperatorUID             string            `json:"operator_uid,omitempty"`
 	Errors                  []string          `json:"errors"`
 	ManifestSHA256          string            `json:"-"`
+	ChecksumFileSHA256      string            `json:"-"`
+	AnomalyScore            float64           `json:"anomaly_score"`
+	ModelVersion            string            `json:"model_version"`
+	QuarantineRecommended   bool              `json:"quarantine_recommended"`
+	OllamaTriage            *OllamaTriage     `json:"ollama_triage,omitempty"`
 }
 
 type ArchiveOptions struct {
@@ -62,6 +71,10 @@ type ArchiveOptions struct {
 	MountNamespace   string
 	StagingFSType    string
 	OperatorUID      string
+	WazuhLogPath     string
+	OllamaEndpoint   string
+	OllamaModel      string
+	OllamaTimeout    time.Duration
 }
 
 // ArchiveAndroidSQLite copies a database and its optional WAL/SHM sidecars into
@@ -70,7 +83,47 @@ func ArchiveAndroidSQLite(databasePath, destinationDir string) (AcquisitionManif
 	return ArchiveAndroidSQLiteWithOptions(databasePath, destinationDir, ArchiveOptions{})
 }
 
-func ArchiveAndroidSQLiteWithOptions(databasePath, destinationDir string, options ArchiveOptions) (AcquisitionManifest, error) {
+func ArchiveAndroidSQLiteWithOptions(databasePath, destinationDir string, options ArchiveOptions) (result AcquisitionManifest, err error) {
+	wazuhLogPath := options.WazuhLogPath
+	if wazuhLogPath == "" {
+		wazuhLogPath = os.Getenv("WAZUH_LOG_PATH")
+	}
+	ollamaEndpoint := options.OllamaEndpoint
+	if ollamaEndpoint == "" {
+		ollamaEndpoint = os.Getenv("OLLAMA_ENDPOINT")
+	}
+	ollamaModel := options.OllamaModel
+	if ollamaModel == "" {
+		ollamaModel = os.Getenv("OLLAMA_MODEL")
+	}
+	defer func() {
+		if ollamaEndpoint != "" && err == nil {
+			triage, triageErr := triageAcquisitionWithOllama(
+				ollamaEndpoint,
+				ollamaModel,
+				options.OllamaTimeout,
+				result,
+			)
+			if triageErr != nil {
+				err = errors.Join(err, triageErr)
+			} else {
+				result.OllamaTriage = &triage
+			}
+		}
+		if wazuhLogPath == "" {
+			return
+		}
+		if telemetryErr := emitWazuhAcquisitionEvent(
+			wazuhLogPath, databasePath, destinationDir, result, err,
+		); telemetryErr != nil {
+			if err != nil {
+				err = errors.Join(err, telemetryErr)
+			} else {
+				err = telemetryErr
+			}
+		}
+	}()
+
 	if databasePath == "" {
 		return AcquisitionManifest{}, fmt.Errorf("database path is required")
 	}
@@ -78,7 +131,7 @@ func ArchiveAndroidSQLiteWithOptions(databasePath, destinationDir string, option
 		return AcquisitionManifest{}, fmt.Errorf("destination directory is required")
 	}
 
-	databasePath, err := filepath.Abs(databasePath)
+	databasePath, err = filepath.Abs(databasePath)
 	if err != nil {
 		return AcquisitionManifest{}, fmt.Errorf("resolve database path: %w", err)
 	}
@@ -187,6 +240,7 @@ func ArchiveAndroidSQLiteWithOptions(databasePath, destinationDir string, option
 		manifest.WALToDBRatio = float64(manifest.WALSize) / float64(manifest.Files[0].Size)
 	}
 	manifest.JournalMode = sqliteJournalMode(databasePath)
+	scoreAcquisitionManifest(&manifest)
 
 	manifestPath := filepath.Join(tempDir, "acquisition.json")
 	manifestBytes, err := json.MarshalIndent(manifest, "", "  ")
@@ -205,6 +259,14 @@ func ArchiveAndroidSQLiteWithOptions(databasePath, destinationDir string, option
 	if err := os.WriteFile(checksumPath, []byte(manifestHash+"\n"), 0400); err != nil {
 		return AcquisitionManifest{}, fmt.Errorf("write acquisition manifest checksum: %w", err)
 	}
+	checksumBytes, err := os.ReadFile(checksumPath)
+	if err != nil {
+		return AcquisitionManifest{}, fmt.Errorf("read acquisition manifest checksum: %w", err)
+	}
+	manifest.ChecksumFileSHA256 = strings.TrimSpace(string(checksumBytes))
+	if manifest.ChecksumFileSHA256 != manifestHash {
+		return AcquisitionManifest{}, fmt.Errorf("acquisition manifest checksum mismatch")
+	}
 	manifest.ManifestSHA256 = manifestHash
 
 	if runtime.GOOS == "windows" {
@@ -218,7 +280,8 @@ func ArchiveAndroidSQLiteWithOptions(databasePath, destinationDir string, option
 	}
 	cleanupTemp = false
 	cleanupDestination = false
-	return manifest, nil
+	result = manifest
+	return result, nil
 }
 
 func copyAcquisitionFileWithOptions(

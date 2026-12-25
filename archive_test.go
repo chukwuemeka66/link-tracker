@@ -2,8 +2,11 @@ package main
 
 import (
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -47,6 +50,10 @@ func TestArchiveAndroidSQLiteCopiesDatabaseAndSidecars(t *testing.T) {
 	if manifest.ManifestSHA256 == "" {
 		t.Fatal("manifest SHA-256 is empty")
 	}
+	if manifest.ModelVersion != anomalyModelVersion ||
+		manifest.AnomalyScore < 0 || manifest.AnomalyScore > 1 {
+		t.Fatalf("manifest anomaly metadata = %+v", manifest)
+	}
 	for _, file := range manifest.Files {
 		archivedPath := filepath.Join(destination, file.Name)
 		got, err := os.ReadFile(archivedPath)
@@ -67,6 +74,10 @@ func TestArchiveAndroidSQLiteCopiesDatabaseAndSidecars(t *testing.T) {
 			file.HashMatchBool == nil || !*file.HashMatchBool {
 			t.Errorf("%s verification fields = %+v", file.Name, file)
 		}
+		if file.ModelVersion != anomalyModelVersion ||
+			file.AnomalyScore < 0 || file.AnomalyScore > 1 {
+			t.Errorf("%s anomaly metadata = %+v", file.Name, file)
+		}
 	}
 
 	manifestBytes, err := os.ReadFile(filepath.Join(destination, "acquisition.json"))
@@ -86,6 +97,180 @@ func TestArchiveAndroidSQLiteCopiesDatabaseAndSidecars(t *testing.T) {
 	}
 	if string(checksum) != manifest.ManifestSHA256+"\n" {
 		t.Errorf("manifest checksum = %q, want %q", checksum, manifest.ManifestSHA256)
+	}
+}
+
+func TestAnomalyRegistryDetectsNovelOperator(t *testing.T) {
+	registry := &anomalyRegistry{
+		baselines:  make(map[anomalyBaselineKey]map[string]*anomalyFeatureBaseline),
+		categories: make(map[anomalyBaselineKey]map[operatorHostKey]uint64),
+	}
+	key := anomalyBaselineKey{
+		AgentID:        "novel-agent",
+		HostOS:         "test-os",
+		MountNamespace: "test-mount",
+		Scope:          "manifest",
+	}
+	known := operatorHostKey{
+		OperatorUID:      "known",
+		DeviceSerialHash: "known-device",
+		MountNamespace:   "test-mount",
+	}
+	novel := operatorHostKey{
+		OperatorUID:      "novel",
+		DeviceSerialHash: "novel-device",
+		MountNamespace:   "test-mount",
+	}
+	features := anomalyFeatureVector{
+		WALToDBRatioZ:   0.1,
+		OperatorNovelty: 1,
+	}
+	for i := 0; i < 2; i++ {
+		if _, quarantine := registry.score(key, features, known); quarantine {
+			t.Fatalf("known operator was quarantined on observation %d", i+1)
+		}
+	}
+	score, quarantine := registry.score(key, features, novel)
+	if score != 1 || !quarantine {
+		t.Fatalf("novel operator score = %v, quarantine = %v; want 1, true", score, quarantine)
+	}
+}
+
+func TestArchiveAndroidSQLiteEmitsWazuhSuccessAndErrorEvents(t *testing.T) {
+	root := t.TempDir()
+	databasePath := filepath.Join(root, "messages.db")
+	if err := os.WriteFile(databasePath, []byte("database"), 0600); err != nil {
+		t.Fatalf("write database: %v", err)
+	}
+	logPath := filepath.Join(root, "wazuh", "acquisitions.json")
+	destination := filepath.Join(root, "acquisition")
+	if _, err := ArchiveAndroidSQLiteWithOptions(databasePath, destination, ArchiveOptions{
+		AgentID:      "wazuh-agent",
+		WazuhLogPath: logPath,
+	}); err != nil {
+		t.Fatalf("ArchiveAndroidSQLiteWithOptions() error = %v", err)
+	}
+	if _, err := ArchiveAndroidSQLiteWithOptions("", filepath.Join(root, "invalid"), ArchiveOptions{
+		WazuhLogPath: logPath,
+	}); err == nil {
+		t.Fatal("ArchiveAndroidSQLiteWithOptions() succeeded for missing database")
+	}
+
+	logBytes, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatalf("read Wazuh log: %v", err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(logBytes)), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("Wazuh event count = %d, want 2; log = %q", len(lines), logBytes)
+	}
+	var successEvent wazuhAcquisitionEvent
+	if err := json.Unmarshal([]byte(lines[0]), &successEvent); err != nil {
+		t.Fatalf("decode success event: %v", err)
+	}
+	if !successEvent.Success || successEvent.Acquisition == nil ||
+		successEvent.EventType != "sqlite_acquisition_completed" ||
+		successEvent.Integration != "archive_go" ||
+		successEvent.ManifestSHA256 == "" ||
+		successEvent.ChecksumFileSHA256 != successEvent.ManifestSHA256 ||
+		successEvent.ML.AnomalyScore != successEvent.Acquisition.AnomalyScore ||
+		successEvent.ML.IsAnomalous != successEvent.Acquisition.QuarantineRecommended {
+		t.Fatalf("success event = %+v", successEvent)
+	}
+	var errorEvent wazuhAcquisitionEvent
+	if err := json.Unmarshal([]byte(lines[1]), &errorEvent); err != nil {
+		t.Fatalf("decode error event: %v", err)
+	}
+	if errorEvent.Success || errorEvent.Error == "" ||
+		errorEvent.EventType != "sqlite_acquisition_completed" {
+		t.Fatalf("error event = %+v", errorEvent)
+	}
+}
+
+func TestTriageAcquisitionWithOllama(t *testing.T) {
+	var request ollamaChatRequest
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/chat" {
+			t.Errorf("Ollama request path = %q, want /api/chat", r.URL.Path)
+		}
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			t.Errorf("decode Ollama request: %v", err)
+		}
+		response := ollamaChatResponse{}
+		response.Message.Content = `{
+			"risk_level":"LOW",
+			"likely_causes":["active WAL checkpoint"],
+			"next_forensic_checks":["check SQLite PRAGMA wal_checkpoint"],
+			"requires_human_review":false
+		}`
+		if err := json.NewEncoder(w).Encode(response); err != nil {
+			t.Errorf("encode Ollama response: %v", err)
+		}
+	}))
+	defer server.Close()
+
+	manifest := AcquisitionManifest{
+		Format:                "android-sqlite",
+		ManifestSHA256:        "manifest",
+		ChecksumFileSHA256:    "manifest",
+		AnomalyScore:          0.2,
+		QuarantineRecommended: true,
+	}
+	triage, err := triageAcquisitionWithOllama(
+		server.URL, "test-model", 5*time.Second, manifest,
+	)
+	if err != nil {
+		t.Fatalf("triageAcquisitionWithOllama() error = %v", err)
+	}
+	if triage.RiskLevel != "LOW" || !triage.RequiresHumanReview {
+		t.Fatalf("triage = %+v", triage)
+	}
+	if request.Model != "test-model" || request.Stream ||
+		request.Format["type"] != "object" || len(request.Messages) != 2 {
+		t.Fatalf("Ollama request = %+v", request)
+	}
+}
+
+func TestArchiveAndroidSQLiteAttachesOllamaTriage(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		response := ollamaChatResponse{}
+		response.Message.Content = `{
+			"risk_level":"MEDIUM",
+			"likely_causes":["permission denial"],
+			"next_forensic_checks":["check auditd"],
+			"requires_human_review":false
+		}`
+		if err := json.NewEncoder(w).Encode(response); err != nil {
+			t.Errorf("encode Ollama response: %v", err)
+		}
+	}))
+	defer server.Close()
+
+	root := t.TempDir()
+	databasePath := filepath.Join(root, "messages.db")
+	if err := os.WriteFile(databasePath, []byte("database"), 0600); err != nil {
+		t.Fatalf("write database: %v", err)
+	}
+	manifest, err := ArchiveAndroidSQLiteWithOptions(
+		databasePath,
+		filepath.Join(root, "acquisition"),
+		ArchiveOptions{
+			OllamaEndpoint: server.URL,
+			OllamaModel:    "test-model",
+		},
+	)
+	if err != nil {
+		t.Fatalf("ArchiveAndroidSQLiteWithOptions() error = %v", err)
+	}
+	if manifest.OllamaTriage == nil ||
+		manifest.OllamaTriage.RiskLevel != "MEDIUM" {
+		t.Fatalf("Ollama triage = %+v", manifest.OllamaTriage)
+	}
+}
+
+func TestParseLoopbackOllamaEndpointRejectsExternalHost(t *testing.T) {
+	if _, err := parseLoopbackOllamaEndpoint("http://example.com:11434"); err == nil {
+		t.Fatal("parseLoopbackOllamaEndpoint() accepted external host")
 	}
 }
 
