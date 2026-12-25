@@ -8,24 +8,26 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/user"
 	"path/filepath"
 	"runtime"
 	"time"
 )
 
 type AcquisitionFile struct {
-	Kind         string `json:"kind"`
-	Name         string `json:"name"`
-	Size         int64  `json:"size"`
-	SHA256       string `json:"sha256"`
-	PreSize      int64  `json:"pre_size"`
-	PostSize     int64  `json:"post_size"`
-	PreMtimeNS   int64  `json:"pre_mtime_ns"`
-	PostMtimeNS  int64  `json:"post_mtime_ns"`
-	CopyMS       int64  `json:"copy_ms"`
-	StreamSHA256 string `json:"stream_sha256"`
-	VerifySHA256 string `json:"verify_sha256,omitempty"`
-	HashMatch    *bool  `json:"hash_match,omitempty"`
+	Kind           string  `json:"kind"`
+	Name           string  `json:"name"`
+	Size           int64   `json:"size"`
+	SHA256         string  `json:"sha256"`
+	PreSize        int64   `json:"pre_size"`
+	PostSize       int64   `json:"post_size"`
+	PreMtimeNS     int64   `json:"pre_mtime_ns"`
+	PostMtimeNS    int64   `json:"post_mtime_ns"`
+	CopyDurationMS int64   `json:"copy_duration_ms"`
+	BytesPerSec    float64 `json:"bytes_per_sec"`
+	StreamSHA256   string  `json:"stream_sha256"`
+	VerifySHA256   string  `json:"verify_sha256,omitempty"`
+	HashMatchBool  *bool   `json:"hash_match_bool,omitempty"`
 }
 
 type AcquisitionManifest struct {
@@ -37,18 +39,29 @@ type AcquisitionManifest struct {
 	SHMPresent              bool              `json:"shm_present"`
 	WALSize                 int64             `json:"wal_size"`
 	SHMSize                 int64             `json:"shm_size"`
+	WALSizeDelta            int64             `json:"wal_size_delta"`
 	WALToDBRatio            float64           `json:"wal_to_db_ratio"`
+	JournalMode             string            `json:"journal_mode"`
 	MissingOptionalSidecars []string          `json:"missing_optional_sidecars"`
 	AgentID                 string            `json:"agent_id,omitempty"`
+	DeviceSerialHash        string            `json:"device_serial_hash,omitempty"`
+	MountNamespace          string            `json:"mount_namespace,omitempty"`
 	HostOS                  string            `json:"host_os"`
 	StagingDir              string            `json:"staging_dir"`
+	StagingFSType           string            `json:"staging_fs_type,omitempty"`
 	PublishMode             string            `json:"publish_mode"`
+	OperatorUID             string            `json:"operator_uid,omitempty"`
 	Errors                  []string          `json:"errors"`
+	ManifestSHA256          string            `json:"-"`
 }
 
 type ArchiveOptions struct {
-	StrictVerify bool
-	AgentID      string
+	StrictVerify     bool
+	AgentID          string
+	DeviceSerialHash string
+	MountNamespace   string
+	StagingFSType    string
+	OperatorUID      string
 }
 
 // ArchiveAndroidSQLite copies a database and its optional WAL/SHM sidecars into
@@ -124,10 +137,24 @@ func ArchiveAndroidSQLiteWithOptions(databasePath, destinationDir string, option
 		Source:                  databasePath,
 		MissingOptionalSidecars: []string{},
 		AgentID:                 options.AgentID,
+		DeviceSerialHash:        options.DeviceSerialHash,
+		MountNamespace:          options.MountNamespace,
 		HostOS:                  runtime.GOOS,
 		StagingDir:              tempDir,
+		StagingFSType:           options.StagingFSType,
 		PublishMode:             "atomic-rename",
+		OperatorUID:             options.OperatorUID,
 		Errors:                  []string{},
+	}
+	if manifest.OperatorUID == "" {
+		if currentUser, err := user.Current(); err == nil {
+			manifest.OperatorUID = currentUser.Uid
+		}
+	}
+	if manifest.MountNamespace == "" && runtime.GOOS == "linux" {
+		if namespace, err := os.Readlink("/proc/self/ns/mnt"); err == nil {
+			manifest.MountNamespace = namespace
+		}
 	}
 	if runtime.GOOS == "windows" {
 		manifest.PublishMode = "rename-with-reservation"
@@ -150,6 +177,7 @@ func ArchiveAndroidSQLiteWithOptions(databasePath, destinationDir string, option
 		case "wal":
 			manifest.WALPresent = true
 			manifest.WALSize = file.Size
+			manifest.WALSizeDelta = file.PostSize - file.PreSize
 		case "shm":
 			manifest.SHMPresent = true
 			manifest.SHMSize = file.Size
@@ -158,6 +186,7 @@ func ArchiveAndroidSQLiteWithOptions(databasePath, destinationDir string, option
 	if manifest.WALPresent && manifest.Files[0].Size > 0 {
 		manifest.WALToDBRatio = float64(manifest.WALSize) / float64(manifest.Files[0].Size)
 	}
+	manifest.JournalMode = sqliteJournalMode(databasePath)
 
 	manifestPath := filepath.Join(tempDir, "acquisition.json")
 	manifestBytes, err := json.MarshalIndent(manifest, "", "  ")
@@ -168,11 +197,21 @@ func ArchiveAndroidSQLiteWithOptions(databasePath, destinationDir string, option
 	if err := os.WriteFile(manifestPath, manifestBytes, 0400); err != nil {
 		return AcquisitionManifest{}, fmt.Errorf("write acquisition manifest: %w", err)
 	}
+	manifestHash, err := hashFile(manifestPath)
+	if err != nil {
+		return AcquisitionManifest{}, fmt.Errorf("hash acquisition manifest: %w", err)
+	}
+	checksumPath := filepath.Join(tempDir, "acquisition.json.sha256")
+	if err := os.WriteFile(checksumPath, []byte(manifestHash+"\n"), 0400); err != nil {
+		return AcquisitionManifest{}, fmt.Errorf("write acquisition manifest checksum: %w", err)
+	}
+	manifest.ManifestSHA256 = manifestHash
 
 	if runtime.GOOS == "windows" {
 		if err := os.Remove(destinationDir); err != nil {
 			return AcquisitionManifest{}, fmt.Errorf("release destination reservation: %w", err)
 		}
+		cleanupDestination = false
 	}
 	if err := os.Rename(tempDir, destinationDir); err != nil {
 		return AcquisitionManifest{}, fmt.Errorf("publish acquisition archive: %w", err)
@@ -250,17 +289,22 @@ func copyAcquisitionFileWithOptions(
 	}
 
 	sourceHash := hex.EncodeToString(hash.Sum(nil))
+	bytesPerSec := float64(0)
+	if seconds := copyDuration.Seconds(); seconds > 0 {
+		bytesPerSec = float64(written) / seconds
+	}
 	file := AcquisitionFile{
-		Kind:         kind,
-		Name:         name,
-		Size:         written,
-		SHA256:       sourceHash,
-		PreSize:      sourceInfo.Size(),
-		PostSize:     afterInfo.Size(),
-		PreMtimeNS:   sourceInfo.ModTime().UnixNano(),
-		PostMtimeNS:  afterInfo.ModTime().UnixNano(),
-		CopyMS:       copyDuration.Milliseconds(),
-		StreamSHA256: sourceHash,
+		Kind:           kind,
+		Name:           name,
+		Size:           written,
+		SHA256:         sourceHash,
+		PreSize:        sourceInfo.Size(),
+		PostSize:       afterInfo.Size(),
+		PreMtimeNS:     sourceInfo.ModTime().UnixNano(),
+		PostMtimeNS:    afterInfo.ModTime().UnixNano(),
+		CopyDurationMS: copyDuration.Milliseconds(),
+		BytesPerSec:    bytesPerSec,
+		StreamSHA256:   sourceHash,
 	}
 
 	if strictVerify {
@@ -270,7 +314,7 @@ func copyAcquisitionFileWithOptions(
 		}
 		match := copiedHash == sourceHash
 		file.VerifySHA256 = copiedHash
-		file.HashMatch = &match
+		file.HashMatchBool = &match
 		if !match {
 			return AcquisitionFile{}, fmt.Errorf("archived %s hash does not match source", kind)
 		}
@@ -278,6 +322,28 @@ func copyAcquisitionFileWithOptions(
 
 	success = true
 	return file, nil
+}
+
+func sqliteJournalMode(databasePath string) string {
+	file, err := os.Open(databasePath)
+	if err != nil {
+		return "unknown"
+	}
+	defer file.Close()
+
+	header := make([]byte, 20)
+	if _, err := io.ReadFull(file, header); err != nil ||
+		string(header[:16]) != "SQLite format 3\x00" {
+		return "unknown"
+	}
+	switch header[18] {
+	case 1:
+		return "rollback"
+	case 2:
+		return "wal"
+	default:
+		return "unknown"
+	}
 }
 
 func hashFile(path string) (string, error) {

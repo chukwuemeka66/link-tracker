@@ -44,6 +44,9 @@ func TestArchiveAndroidSQLiteCopiesDatabaseAndSidecars(t *testing.T) {
 	if manifest.AgentID != "test-agent" || manifest.StagingDir == "" {
 		t.Fatalf("run metadata = %+v", manifest)
 	}
+	if manifest.ManifestSHA256 == "" {
+		t.Fatal("manifest SHA-256 is empty")
+	}
 	for _, file := range manifest.Files {
 		archivedPath := filepath.Join(destination, file.Name)
 		got, err := os.ReadFile(archivedPath)
@@ -61,7 +64,7 @@ func TestArchiveAndroidSQLiteCopiesDatabaseAndSidecars(t *testing.T) {
 			t.Errorf("%s hash = %q, want %q", file.Name, file.SHA256, hash)
 		}
 		if file.StreamSHA256 != hash || file.VerifySHA256 != hash ||
-			file.HashMatch == nil || !*file.HashMatch {
+			file.HashMatchBool == nil || !*file.HashMatchBool {
 			t.Errorf("%s verification fields = %+v", file.Name, file)
 		}
 	}
@@ -76,6 +79,13 @@ func TestArchiveAndroidSQLiteCopiesDatabaseAndSidecars(t *testing.T) {
 	}
 	if decoded.Format != "android-sqlite" || len(decoded.Files) != 3 {
 		t.Errorf("decoded manifest = %+v", decoded)
+	}
+	checksum, err := os.ReadFile(filepath.Join(destination, "acquisition.json.sha256"))
+	if err != nil {
+		t.Fatalf("read acquisition.json.sha256: %v", err)
+	}
+	if string(checksum) != manifest.ManifestSHA256+"\n" {
+		t.Errorf("manifest checksum = %q, want %q", checksum, manifest.ManifestSHA256)
 	}
 }
 
@@ -93,6 +103,11 @@ func TestArchiveAndroidSQLiteAllowsMissingSidecars(t *testing.T) {
 	}
 	if len(manifest.Files) != 1 || manifest.Files[0].Kind != "database" {
 		t.Fatalf("manifest files = %+v, want database only", manifest.Files)
+	}
+	if len(manifest.MissingOptionalSidecars) != 2 ||
+		manifest.MissingOptionalSidecars[0] != "wal" ||
+		manifest.MissingOptionalSidecars[1] != "shm" {
+		t.Fatalf("missing sidecars = %+v", manifest.MissingOptionalSidecars)
 	}
 }
 
@@ -187,5 +202,18 @@ func TestCopyAcquisitionFileStrictVerifyRollsBackMismatch(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(destinationDir, filepath.Base(sourcePath))); !os.IsNotExist(err) {
 		t.Fatalf("mismatched destination exists after rollback: %v", err)
+	}
+}
+
+func TestSQLiteJournalMode(t *testing.T) {
+	root := t.TempDir()
+	databasePath := filepath.Join(root, "messages.db")
+	header := append([]byte("SQLite format 3\x00"), make([]byte, 4)...)
+	header[18] = 2
+	if err := os.WriteFile(databasePath, header, 0600); err != nil {
+		t.Fatalf("write SQLite header: %v", err)
+	}
+	if got := sqliteJournalMode(databasePath); got != "wal" {
+		t.Fatalf("sqliteJournalMode() = %q, want wal", got)
 	}
 }
