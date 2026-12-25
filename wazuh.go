@@ -42,7 +42,7 @@ type wazuhML struct {
 }
 
 func emitWazuhAcquisitionEvent(
-	logPath, source, _ string,
+	logPath, _, _ string,
 	manifest AcquisitionManifest,
 	err error,
 ) error {
