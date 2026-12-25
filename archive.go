@@ -221,8 +221,6 @@ func ArchiveAndroidSQLiteWithOptions(databasePath, destinationDir string, option
 	return manifest, nil
 }
 
-
-
 func copyAcquisitionFileWithOptions(
 	sourcePath, destinationDir, kind string,
 	strictVerify bool,
