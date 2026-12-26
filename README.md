@@ -119,3 +119,23 @@ Before SQLite opens the copy, the container verifies every manifest file's size
 and SHA-256. The resulting `inspection.json` records database metadata,
 integrity-check results, SQLite schema, journal mode, and WAL/SHM metadata.
 SQLite runs with `-readonly` and `PRAGMA query_only=ON`.
+
+## Controlled SQLite recovery fixtures
+
+Generate deterministic DELETE-journal and WAL fixtures with exact ground truth:
+
+```sh
+python scripts/generate-sqlite-fixtures.py --output /tmp/sqlite-fixtures
+```
+
+The generator uses only the Python standard library and refuses to overwrite an
+existing output directory. It creates:
+
+- `delete.db` and its crash-preserved `delete.db-journal`
+- `wal.db`, `wal.db-wal`, and `wal.db-shm`
+- `ground-truth.json`
+
+The ground truth records the known deleted row, expected visible/recovered rows,
+page size, rollback-journal records, WAL frame offsets, and raw payload offsets.
+The generator intentionally exits helper processes without normal SQLite
+cleanup so the rollback journal and uncheckpointed WAL frames remain intact.
