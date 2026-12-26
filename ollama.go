@@ -6,23 +6,25 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
+	"sort"
+	"strings"
 	"time"
 )
 
 type OllamaTriage struct {
-	RiskLevel           string   `json:"risk_level"`
-	LikelyCauses        []string `json:"likely_causes"`
-	NextForensicChecks  []string `json:"next_forensic_checks"`
-	RequiresHumanReview bool     `json:"requires_human_review"`
-	SchemaVersion       string   `json:"schema_version"`
-	PromptSHA256        string   `json:"prompt_sha256"`
-	ModelSHA256         string   `json:"model_sha256"`
-	Confidence          float64  `json:"confidence"`
-	Rationale           string   `json:"rationale"`
-	RedactionFlags      []string `json:"redaction_flags"`
+	ArtifactClass         string   `json:"artifact_class"`
+	RecommendedCarvers    []string `json:"recommended_carvers"`
+	Confidence            float64  `json:"confidence"`
+	QuarantineRecommended bool     `json:"quarantine_recommended"`
+	Rationale             string   `json:"rationale"`
+	SchemaVersion         string   `json:"schema_version"`
+	PromptSHA256          string   `json:"prompt_sha256"`
+	ModelSHA256           string   `json:"model_sha256"`
+	RedactionFlags        []string `json:"redaction_flags"`
 }
 
 type ollamaTriageInput struct {
@@ -36,13 +38,34 @@ type ollamaTriageInput struct {
 	WALToDBRatio            float64  `json:"wal_to_db_ratio"`
 	FileCount               int      `json:"file_count"`
 	MissingOptionalSidecars []string `json:"missing_optional_sidecars"`
-	Errors                  []string `json:"errors"`
-	WazuhCorrelationIDs     []string `json:"wazuh_correlation_ids"`
-	RedactionFlags          []string `json:"redaction_flags"`
-	ML                      struct {
-		AnomalyScore float64 `json:"anomaly_score"`
-		IsAnomalous  bool    `json:"is_anomalous"`
-	} `json:"ml"`
+	SQLite                  struct {
+		SchemaNames          []string `json:"schema_names"`
+		TableNames           []string `json:"table_names"`
+		FreelistPageCount    int64    `json:"freelist_page_count"`
+		UnallocatedPageCount int64    `json:"unallocated_page_count"`
+		OverflowPagesParsed  int64    `json:"overflow_pages_parsed"`
+	} `json:"sqlite"`
+	Carving struct {
+		MIMEHitHistogram        map[string]int64 `json:"mime_hit_histogram"`
+		WALFramesRecovered      int64            `json:"wal_frames_recovered"`
+		RecoveredWALFrameRanges []WALFrameRange  `json:"recovered_wal_frame_ranges"`
+	} `json:"carving"`
+	Anomaly struct {
+		Score                 float64            `json:"score"`
+		QuarantineRecommended bool               `json:"quarantine_recommended"`
+		TopZScores            map[string]float64 `json:"top_z_scores"`
+	} `json:"anomaly"`
+	ErrorCodes          []string `json:"error_codes"`
+	WazuhCorrelationIDs []string `json:"wazuh_correlation_ids"`
+	RedactionFlags      []string `json:"redaction_flags"`
+}
+
+type ollamaTriageResponse struct {
+	ArtifactClass         string   `json:"artifact_class"`
+	RecommendedCarvers    []string `json:"recommended_carvers"`
+	Confidence            float64  `json:"confidence"`
+	QuarantineRecommended bool     `json:"quarantine_recommended"`
+	Rationale             string   `json:"rationale"`
 }
 
 type ollamaChatRequest struct {
@@ -88,12 +111,21 @@ func triageAcquisitionWithOllama(
 		WALToDBRatio:            manifest.WALToDBRatio,
 		FileCount:               len(manifest.Files),
 		MissingOptionalSidecars: manifest.MissingOptionalSidecars,
-		Errors:                  manifest.Errors,
+		ErrorCodes:              ollamaErrorCodes(manifest.Errors),
 		WazuhCorrelationIDs:     []string{manifest.ManifestSHA256},
 		RedactionFlags:          manifest.RedactionFlags,
 	}
-	input.ML.AnomalyScore = manifest.AnomalyScore
-	input.ML.IsAnomalous = manifest.QuarantineRecommended
+	input.SQLite.SchemaNames = manifest.CarvingRecovery.SchemaNames
+	input.SQLite.TableNames = manifest.CarvingRecovery.TableNames
+	input.SQLite.FreelistPageCount = manifest.CarvingRecovery.FreelistPageCount
+	input.SQLite.UnallocatedPageCount = manifest.CarvingRecovery.UnallocatedPageCount
+	input.SQLite.OverflowPagesParsed = manifest.CarvingRecovery.OverflowPagesParsed
+	input.Carving.MIMEHitHistogram = manifest.CarvingRecovery.CarveHitsByMIME
+	input.Carving.WALFramesRecovered = manifest.CarvingRecovery.WALFramesRecovered
+	input.Carving.RecoveredWALFrameRanges = manifest.CarvingRecovery.RecoveredWALFrameRanges
+	input.Anomaly.Score = manifest.AnomalyScore
+	input.Anomaly.QuarantineRecommended = manifest.QuarantineRecommended
+	input.Anomaly.TopZScores = manifest.TopAnomalyZScores
 	payload, err := json.Marshal(input)
 	if err != nil {
 		return OllamaTriage{}, fmt.Errorf("encode Ollama triage input: %w", err)
@@ -104,7 +136,7 @@ func triageAcquisitionWithOllama(
 		Stream: false,
 		Format: ollamaTriageSchema(),
 	}
-	systemPrompt := "Return only the required JSON triage object. Never decide hash validity."
+	systemPrompt := "Return only the required JSON triage object. Use only the supplied redacted features. Never decide hash validity or invent names."
 	request.Messages = append(request.Messages, struct {
 		Role    string `json:"role"`
 		Content string `json:"content"`
@@ -151,9 +183,21 @@ func triageAcquisitionWithOllama(
 	if err := json.NewDecoder(response.Body).Decode(&chatResponse); err != nil {
 		return OllamaTriage{}, fmt.Errorf("decode Ollama response: %w", err)
 	}
-	var triage OllamaTriage
-	if err := json.Unmarshal([]byte(chatResponse.Message.Content), &triage); err != nil {
+	var modelResponse ollamaTriageResponse
+	decoder := json.NewDecoder(strings.NewReader(chatResponse.Message.Content))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&modelResponse); err != nil {
 		return OllamaTriage{}, fmt.Errorf("decode Ollama triage JSON: %w", err)
+	}
+	if err := decoder.Decode(&struct{}{}); err != io.EOF {
+		return OllamaTriage{}, fmt.Errorf("decode Ollama triage JSON: trailing data")
+	}
+	triage := OllamaTriage{
+		ArtifactClass:         modelResponse.ArtifactClass,
+		RecommendedCarvers:    modelResponse.RecommendedCarvers,
+		Confidence:            modelResponse.Confidence,
+		QuarantineRecommended: modelResponse.QuarantineRecommended,
+		Rationale:             modelResponse.Rationale,
 	}
 	if err := validateOllamaTriage(&triage, manifest); err != nil {
 		return OllamaTriage{}, err
@@ -191,21 +235,16 @@ func ollamaTriageSchema() map[string]any {
 	return map[string]any{
 		"type": "object",
 		"properties": map[string]any{
-			"risk_level": map[string]any{
-				"type": "string",
-				"enum": []string{"LOW", "MEDIUM", "HIGH", "CRITICAL"},
+			"artifact_class": map[string]any{
+				"type":      "string",
+				"minLength": 1,
 			},
-			"likely_causes": map[string]any{
+			"recommended_carvers": map[string]any{
 				"type":     "array",
-				"items":    map[string]any{"type": "string"},
+				"items":    map[string]any{"type": "string", "minLength": 1},
 				"minItems": 1,
 			},
-			"next_forensic_checks": map[string]any{
-				"type":     "array",
-				"items":    map[string]any{"type": "string"},
-				"minItems": 1,
-			},
-			"requires_human_review": map[string]any{"type": "boolean"},
+			"quarantine_recommended": map[string]any{"type": "boolean"},
 			"confidence": map[string]any{
 				"type":    "number",
 				"minimum": 0,
@@ -217,11 +256,10 @@ func ollamaTriageSchema() map[string]any {
 			},
 		},
 		"required": []string{
-			"risk_level",
-			"likely_causes",
-			"next_forensic_checks",
-			"requires_human_review",
+			"artifact_class",
+			"recommended_carvers",
 			"confidence",
+			"quarantine_recommended",
 			"rationale",
 		},
 		"additionalProperties": false,
@@ -229,16 +267,16 @@ func ollamaTriageSchema() map[string]any {
 }
 
 func validateOllamaTriage(triage *OllamaTriage, manifest AcquisitionManifest) error {
-	switch triage.RiskLevel {
-	case "LOW", "MEDIUM", "HIGH", "CRITICAL":
-	default:
-		return fmt.Errorf("Ollama triage has invalid risk_level")
+	if triage.ArtifactClass == "" {
+		return fmt.Errorf("Ollama triage has no artifact_class")
 	}
-	if len(triage.LikelyCauses) == 0 {
-		return fmt.Errorf("Ollama triage has no likely_causes")
+	if len(triage.RecommendedCarvers) == 0 {
+		return fmt.Errorf("Ollama triage has no recommended_carvers")
 	}
-	if len(triage.NextForensicChecks) == 0 {
-		return fmt.Errorf("Ollama triage has no next_forensic_checks")
+	for _, carver := range triage.RecommendedCarvers {
+		if carver == "" {
+			return fmt.Errorf("Ollama triage has an empty recommended_carver")
+		}
 	}
 	if triage.Confidence < 0 || triage.Confidence > 1 {
 		return fmt.Errorf("Ollama triage has invalid confidence")
@@ -247,9 +285,68 @@ func validateOllamaTriage(triage *OllamaTriage, manifest AcquisitionManifest) er
 		return fmt.Errorf("Ollama triage has no rationale")
 	}
 	if manifest.QuarantineRecommended || len(manifest.Errors) > 0 {
-		triage.RequiresHumanReview = true
+		triage.QuarantineRecommended = true
 	}
 	return nil
+}
+
+func topAnomalyZScores(values map[string]float64, limit int) map[string]float64 {
+	if len(values) == 0 || limit <= 0 {
+		return map[string]float64{}
+	}
+
+	names := make([]string, 0, len(values))
+	for name := range values {
+		names = append(names, name)
+	}
+	sort.Slice(names, func(i, j int) bool {
+		left := values[names[i]]
+		right := values[names[j]]
+		if abs(left) == abs(right) {
+			return names[i] < names[j]
+		}
+		return abs(left) > abs(right)
+	})
+	if len(names) > limit {
+		names = names[:limit]
+	}
+
+	top := make(map[string]float64, len(names))
+	for _, name := range names {
+		top[name] = values[name]
+	}
+	return top
+}
+
+func ollamaErrorCodes(errors []string) []string {
+	codes := make([]string, 0, len(errors))
+	seen := make(map[string]bool, len(errors))
+	for _, err := range errors {
+		lower := strings.ToLower(err)
+		code := "acquisition_error"
+		switch {
+		case strings.Contains(lower, "signature"):
+			code = "signature_error"
+		case strings.Contains(lower, "checksum"):
+			code = "checksum_error"
+		case strings.Contains(lower, "permission"):
+			code = "permission_error"
+		case strings.Contains(lower, "database"):
+			code = "database_error"
+		}
+		if !seen[code] {
+			seen[code] = true
+			codes = append(codes, code)
+		}
+	}
+	return codes
+}
+
+func abs(value float64) float64 {
+	if value < 0 {
+		return -value
+	}
+	return value
 }
 
 func sha256String(value string) string {

@@ -1,0 +1,4 @@
+<decoder name="archive-go-json">
+  <prematch>^{"timestamp":</prematch>
+  <plugin_decoder>JSON_Decoder</plugin_decoder>
+</decoder>

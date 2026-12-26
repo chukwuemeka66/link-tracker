@@ -3,6 +3,7 @@ package main
 import (
 	"crypto/ed25519"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -113,6 +114,8 @@ type CarvingRecoveryContext struct {
 	OverflowPagesParsed      int64                `json:"overflow_pages_parsed"`
 	UnallocatedRangesScanned int64                `json:"unallocated_ranges_scanned"`
 	CarveHitsByMIME          map[string]int64     `json:"carve_hits_by_mime"`
+	SchemaNames              []string             `json:"schema_names,omitempty"`
+	TableNames               []string             `json:"table_names,omitempty"`
 }
 
 type AcquisitionManifest struct {
@@ -152,6 +155,7 @@ type AcquisitionManifest struct {
 	ModelVersion            string                 `json:"model_version"`
 	QuarantineRecommended   bool                   `json:"quarantine_recommended"`
 	OllamaTriage            *OllamaTriage          `json:"ollama_triage,omitempty"`
+	TopAnomalyZScores       map[string]float64     `json:"-"`
 }
 
 type ArchiveOptions struct {
@@ -421,6 +425,9 @@ func signAcquisitionManifest(manifest *AcquisitionManifest, privateKey ed25519.P
 	}
 	signature := ed25519.Sign(privateKey, append([]byte(manifestSigningDomain), payload...))
 	manifest.ManifestSignature = hex.EncodeToString(signature)
+	if err := verifyAcquisitionManifestSignature(*manifest, privateKey.Public().(ed25519.PublicKey)); err != nil {
+		return fmt.Errorf("verify newly signed acquisition manifest: %w", err)
+	}
 	return nil
 }
 
@@ -443,6 +450,39 @@ func verifyAcquisitionManifestSignature(manifest AcquisitionManifest, publicKey 
 		return fmt.Errorf("acquisition manifest signature verification failed")
 	}
 	return nil
+}
+
+func verifyAcquisitionManifestArchive(archiveDir string, publicKey ed25519.PublicKey) error {
+	manifestPath := filepath.Join(archiveDir, "acquisition.json")
+	manifestBytes, err := os.ReadFile(manifestPath)
+	if err != nil {
+		return fmt.Errorf("read acquisition manifest: %w", err)
+	}
+	checksumBytes, err := os.ReadFile(filepath.Join(archiveDir, "acquisition.json.sha256"))
+	if err != nil {
+		return fmt.Errorf("read acquisition manifest checksum: %w", err)
+	}
+	hash := sha256.Sum256(manifestBytes)
+	actualHash := hex.EncodeToString(hash[:])
+	expectedHash := strings.TrimSpace(string(checksumBytes))
+	if !constantTimeDigestEqual(expectedHash, actualHash) {
+		return fmt.Errorf("acquisition manifest checksum mismatch")
+	}
+	var manifest AcquisitionManifest
+	if err := json.Unmarshal(manifestBytes, &manifest); err != nil {
+		return fmt.Errorf("decode acquisition manifest: %w", err)
+	}
+	if err := verifyAcquisitionManifestSignature(manifest, publicKey); err != nil {
+		return fmt.Errorf("verify acquisition manifest signature: %w", err)
+	}
+	return nil
+}
+
+func constantTimeDigestEqual(expected, actual string) bool {
+	if len(expected) != sha256.Size*2 || len(actual) != sha256.Size*2 {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(expected), []byte(actual)) == 1
 }
 
 func copyAcquisitionFileWithOptions(
@@ -534,7 +574,7 @@ func copyAcquisitionFileWithOptions(
 		if err != nil {
 			return AcquisitionFile{}, fmt.Errorf("hash archived %s file: %w", kind, err)
 		}
-		match := copiedHash == sourceHash
+		match := constantTimeDigestEqual(copiedHash, sourceHash)
 		file.VerifySHA256 = copiedHash
 		file.HashMatchBool = &match
 		if !match {

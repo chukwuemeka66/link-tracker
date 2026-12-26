@@ -58,6 +58,15 @@ func (r *anomalyRegistry) score(
 	features anomalyFeatureVector,
 	operatorHost operatorHostKey,
 ) (float64, bool) {
+	score, quarantine, _ := r.scoreWithZScores(key, features, operatorHost)
+	return score, quarantine
+}
+
+func (r *anomalyRegistry) scoreWithZScores(
+	key anomalyBaselineKey,
+	features anomalyFeatureVector,
+	operatorHost operatorHostKey,
+) (float64, bool, map[string]float64) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
@@ -81,6 +90,7 @@ func (r *anomalyRegistry) score(
 	}
 
 	maxZ := float64(0)
+	zScores := make(map[string]float64, len(values))
 	for name, value := range values {
 		baseline := r.baselines[key][name]
 		if baseline == nil {
@@ -88,6 +98,7 @@ func (r *anomalyRegistry) score(
 			r.baselines[key][name] = baseline
 		}
 		z := baseline.zScore(value)
+		zScores[name] = z
 		if math.Abs(z) > maxZ {
 			maxZ = math.Abs(z)
 		}
@@ -113,7 +124,7 @@ func (r *anomalyRegistry) score(
 		score = novelty
 	}
 	score = math.Max(0, math.Min(1, score))
-	return score, score >= quarantineThreshold
+	return score, score >= quarantineThreshold, zScores
 }
 
 func (b *anomalyFeatureBaseline) zScore(value float64) float64 {
@@ -157,8 +168,9 @@ func scoreAcquisitionManifest(manifest *AcquisitionManifest) {
 		MountNamespace:   manifest.MountNamespace,
 	}
 	features := manifestAnomalyFeatures(manifest)
-	manifest.AnomalyScore, manifest.QuarantineRecommended =
-		defaultAnomalyRegistry.score(key, features, operatorHost)
+	manifest.AnomalyScore, manifest.QuarantineRecommended, manifest.TopAnomalyZScores =
+		defaultAnomalyRegistry.scoreWithZScores(key, features, operatorHost)
+	manifest.TopAnomalyZScores = topAnomalyZScores(manifest.TopAnomalyZScores, 5)
 	manifest.ModelVersion = anomalyModelVersion
 
 	for i := range manifest.Files {

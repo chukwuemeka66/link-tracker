@@ -68,7 +68,10 @@ also includes the acquisition manifest and Ollama triage on success.
 
 The contract version is recorded as `schema_version`. Wazuh rule/decoder
 alignment is supplied through `WazuhRuleID` and `WazuhDecoder`; redaction
-flags are supplied through `RedactionFlags`.
+flags are supplied through `RedactionFlags`. The checked-in
+`wazuh/decoder.xml` and `wazuh/rules.xml` provide a JSON decoder and alerts
+for signature/checksum verification failures, unexpected staging writes, and
+repeated quarantine recommendations.
 
 For deterministic localhost Ollama triage, configure an endpoint and model:
 
@@ -85,14 +88,18 @@ manifest, err := ArchiveAndroidSQLiteWithOptions(
 ```
 
 The endpoint must use `localhost` or a loopback IP. The request contains only
-the compact manifest summary and an enforced JSON schema; the model cannot
-decide hash validity. Its `requires_human_review` result is overridden to true
-when anomaly quarantine or acquisition errors require review.
+redacted, structured features: SQLite schema/table names, WAL/freelist counts,
+MIME-hit histograms, top anomaly z-scores, error codes, and correlation IDs.
+The model cannot decide hash validity. The response is restricted to
+`artifact_class`, `recommended_carvers`, `confidence`,
+`quarantine_recommended`, and `rationale`; unknown fields are rejected.
+Quarantine is forced on when anomaly quarantine or acquisition errors require
+review.
 
 Ollama triage includes schema version, prompt/model SHA-256 digests,
-redaction flags, confidence, and rationale. The model's confidence and
-rationale are validated, while prompt/model digest and redaction metadata are
-added by the local caller.
+redaction flags, confidence, and rationale. The model's output fields are
+validated, while prompt/model digest and redaction metadata are added by the
+local caller.
 
 ## Read-only container inspection
 

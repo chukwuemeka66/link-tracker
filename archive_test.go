@@ -246,6 +246,8 @@ func TestArchiveAndroidSQLiteEmitsWazuhSuccessOnlyAfterPublish(t *testing.T) {
 		successEvent.ChecksumFileSHA256 != successEvent.ManifestSHA256 ||
 		successEvent.ManifestSignature == "" ||
 		successEvent.SignerKeyID != "wazuh-signing-key" ||
+		successEvent.SignatureVerification != "passed" ||
+		successEvent.ChecksumVerification != "passed" ||
 		successEvent.SchemaVersion != "1.0" ||
 		successEvent.RuleID != "sqlite-acquisition" ||
 		successEvent.Decoder != "archive_go" ||
@@ -253,6 +255,37 @@ func TestArchiveAndroidSQLiteEmitsWazuhSuccessOnlyAfterPublish(t *testing.T) {
 		successEvent.ML.AnomalyScore != successEvent.Acquisition.AnomalyScore ||
 		successEvent.ML.IsAnomalous != successEvent.Acquisition.QuarantineRecommended {
 		t.Fatalf("success event = %+v", successEvent)
+	}
+}
+
+func TestVerifyAcquisitionManifestArchive(t *testing.T) {
+	root := t.TempDir()
+	databasePath := filepath.Join(root, "messages.db")
+	if err := os.WriteFile(databasePath, []byte("database"), 0600); err != nil {
+		t.Fatalf("write database: %v", err)
+	}
+	seed := make([]byte, ed25519.SeedSize)
+	privateKey := ed25519.NewKeyFromSeed(seed)
+	destination := filepath.Join(root, "acquisition")
+	if _, err := ArchiveAndroidSQLiteWithOptions(databasePath, destination, ArchiveOptions{
+		SignerPrivateKey: privateKey,
+		SignerKeyID:      "archive-key",
+	}); err != nil {
+		t.Fatalf("ArchiveAndroidSQLiteWithOptions() error = %v", err)
+	}
+	publicKey := privateKey.Public().(ed25519.PublicKey)
+	if err := verifyAcquisitionManifestArchive(destination, publicKey); err != nil {
+		t.Fatalf("verifyAcquisitionManifestArchive() error = %v", err)
+	}
+	checksumPath := filepath.Join(destination, "acquisition.json.sha256")
+	if err := os.Remove(checksumPath); err != nil {
+		t.Fatalf("remove checksum: %v", err)
+	}
+	if err := os.WriteFile(checksumPath, []byte(strings.Repeat("0", 64)+"\n"), 0400); err != nil {
+		t.Fatalf("tamper checksum: %v", err)
+	}
+	if err := verifyAcquisitionManifestArchive(destination, publicKey); err == nil {
+		t.Fatal("verifyAcquisitionManifestArchive() accepted checksum mismatch")
 	}
 }
 
@@ -335,16 +368,16 @@ func TestTriageAcquisitionWithOllama(t *testing.T) {
 		if r.URL.Path != "/api/chat" {
 			t.Errorf("Ollama request path = %q, want /api/chat", r.URL.Path)
 		}
+
 		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
 			t.Errorf("decode Ollama request: %v", err)
 		}
 		response := ollamaChatResponse{}
 		response.Message.Content = `{
-			"risk_level":"LOW",
-			"likely_causes":["active WAL checkpoint"],
-			"next_forensic_checks":["check SQLite PRAGMA wal_checkpoint"],
-			"requires_human_review":false,
+			"artifact_class":"sqlite_wal",
+			"recommended_carvers":["sqlite_wal"],
 			"confidence":0.9,
+			"quarantine_recommended":false,
 			"rationale":"WAL state is consistent with an active checkpoint"
 		}`
 		if err := json.NewEncoder(w).Encode(response); err != nil {
@@ -360,6 +393,15 @@ func TestTriageAcquisitionWithOllama(t *testing.T) {
 		AnomalyScore:          0.2,
 		QuarantineRecommended: true,
 		RedactionFlags:        []string{"PII", "TOKEN"},
+		Errors:                []string{"permission denied for /secret"},
+		CarvingRecovery: CarvingRecoveryContext{
+			SchemaNames:        []string{"main"},
+			TableNames:         []string{"messages"},
+			FreelistPageCount:  2,
+			CarveHitsByMIME:    map[string]int64{"application/x-sqlite3": 1},
+			WALFramesRecovered: 3,
+		},
+		TopAnomalyZScores: map[string]float64{"wal_to_db_ratio_z": 2.5},
 	}
 	triage, err := triageAcquisitionWithOllama(
 		server.URL, "test-model", 5*time.Second, manifest,
@@ -367,7 +409,7 @@ func TestTriageAcquisitionWithOllama(t *testing.T) {
 	if err != nil {
 		t.Fatalf("triageAcquisitionWithOllama() error = %v", err)
 	}
-	if triage.RiskLevel != "LOW" || !triage.RequiresHumanReview {
+	if triage.ArtifactClass != "sqlite_wal" || !triage.QuarantineRecommended {
 		t.Fatalf("triage = %+v", triage)
 	}
 	if triage.SchemaVersion != "1.0" || triage.PromptSHA256 == "" ||
@@ -386,17 +428,49 @@ func TestTriageAcquisitionWithOllama(t *testing.T) {
 	if input.SchemaVersion != "1.0" || len(input.RedactionFlags) != 2 {
 		t.Fatalf("Ollama input contract = %+v", input)
 	}
+	if len(input.ErrorCodes) != 1 || input.ErrorCodes[0] != "permission_error" ||
+		strings.Contains(request.Messages[1].Content, "/secret") {
+		t.Fatalf("Ollama error contract = %+v", input)
+	}
+	if input.SQLite.TableNames[0] != "messages" ||
+		input.Carving.MIMEHitHistogram["application/x-sqlite3"] != 1 ||
+		input.Anomaly.TopZScores["wal_to_db_ratio_z"] != 2.5 {
+		t.Fatalf("Ollama feature contract = %+v", input)
+	}
+}
+
+func TestTriageAcquisitionWithOllamaRejectsUnknownOutputField(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		response := ollamaChatResponse{}
+		response.Message.Content = `{
+			"artifact_class":"sqlite_database",
+			"recommended_carvers":["sqlite"],
+			"confidence":0.8,
+			"quarantine_recommended":false,
+			"rationale":"test",
+			"unexpected":"field"
+		}`
+		if err := json.NewEncoder(w).Encode(response); err != nil {
+			t.Errorf("encode Ollama response: %v", err)
+		}
+	}))
+	defer server.Close()
+
+	if _, err := triageAcquisitionWithOllama(
+		server.URL, "test-model", 5*time.Second, AcquisitionManifest{},
+	); err == nil {
+		t.Fatal("triageAcquisitionWithOllama() accepted unknown output field")
+	}
 }
 
 func TestArchiveAndroidSQLiteAttachesOllamaTriage(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		response := ollamaChatResponse{}
 		response.Message.Content = `{
-			"risk_level":"MEDIUM",
-			"likely_causes":["permission denial"],
-			"next_forensic_checks":["check auditd"],
-			"requires_human_review":false,
+			"artifact_class":"sqlite_database",
+			"recommended_carvers":["sqlite"],
 			"confidence":0.8,
+			"quarantine_recommended":false,
 			"rationale":"The acquisition was denied by a permission boundary"
 		}`
 		if err := json.NewEncoder(w).Encode(response); err != nil {
@@ -422,7 +496,7 @@ func TestArchiveAndroidSQLiteAttachesOllamaTriage(t *testing.T) {
 		t.Fatalf("ArchiveAndroidSQLiteWithOptions() error = %v", err)
 	}
 	if manifest.OllamaTriage == nil ||
-		manifest.OllamaTriage.RiskLevel != "MEDIUM" {
+		manifest.OllamaTriage.ArtifactClass != "sqlite_database" {
 		t.Fatalf("Ollama triage = %+v", manifest.OllamaTriage)
 	}
 }
