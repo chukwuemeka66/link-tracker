@@ -20,8 +20,8 @@ Archive a database together with any existing `-wal` and `-shm` sidecars:
 
 ```go
 manifest, err := ArchiveAndroidSQLite(
-	"/path/to/messages.db",
-	"/isolated/acquisition/messages",
+    "/path/to/messages.db",
+    "/isolated/acquisition/messages",
 )
 ```
 
@@ -38,6 +38,14 @@ unallocated-page counts, recovered WAL frame ranges, rollback-journal status,
 and metadata-only carved MIME/magic hits. Raw carved blobs are intentionally
 not embedded in `acquisition.json`.
 
+For authorship, set `SignerPrivateKey` and `SignerKeyID` in `ArchiveOptions`.
+The signer is an Ed25519 private key; `SignerKeyID` identifies the matching
+public key. The manifest signature is computed over the domain-separated,
+compact JSON of the manifest with `manifest_signature` omitted and
+`signer_key_id` included. Verification uses the same payload and public key.
+`ManifestSHA256` remains the hash of the serialized `acquisition.json` file,
+while `ManifestSignature` proves authorship.
+
 Each manifest and file receives an EWMA z-score anomaly result. The baseline is
 keyed by agent ID, host OS, and mount namespace. Set `WazuhLogPath` in
 `ArchiveOptions` (or the `WAZUH_LOG_PATH` environment variable) to append a
@@ -45,12 +53,12 @@ newline-delimited JSON event for both successful and failed acquisitions:
 
 ```go
 manifest, err := ArchiveAndroidSQLiteWithOptions(
-	"/path/to/messages.db",
-	"/isolated/acquisition/messages",
-	ArchiveOptions{
-		AgentID:      "agent-1",
-		WazuhLogPath: "/var/ossec/logs/alerts/android-sqlite.json",
-	},
+ "/path/to/messages.db",
+ "/isolated/acquisition/messages",
+ ArchiveOptions{
+  AgentID:      "agent-1",
+  WazuhLogPath: "/var/ossec/logs/alerts/android-sqlite.json",
+ },
 )
 ```
 
@@ -66,13 +74,13 @@ For deterministic localhost Ollama triage, configure an endpoint and model:
 
 ```go
 manifest, err := ArchiveAndroidSQLiteWithOptions(
-	"/path/to/messages.db",
-	"/isolated/acquisition/messages",
-	ArchiveOptions{
-		OllamaEndpoint: "http://127.0.0.1:11434",
-		OllamaModel:    "llama3.2:3b",
-		OllamaTimeout:  15 * time.Second,
-	},
+ "/path/to/messages.db",
+ "/isolated/acquisition/messages",
+ ArchiveOptions{
+  OllamaEndpoint: "http://127.0.0.1:11434",
+  OllamaModel:    "llama3.2:3b",
+  OllamaTimeout:  15 * time.Second,
+ },
 )
 ```
 

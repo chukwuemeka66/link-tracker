@@ -1,6 +1,7 @@
 package main
 
 import (
+	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -132,6 +133,8 @@ type AcquisitionManifest struct {
 	Errors                  []string               `json:"errors"`
 	ManifestSHA256          string                 `json:"-"`
 	ChecksumFileSHA256      string                 `json:"-"`
+	ManifestSignature       string                 `json:"manifest_signature,omitempty"`
+	SignerKeyID             string                 `json:"signer_key_id,omitempty"`
 	AnomalyScore            float64                `json:"anomaly_score"`
 	ModelVersion            string                 `json:"model_version"`
 	QuarantineRecommended   bool                   `json:"quarantine_recommended"`
@@ -155,6 +158,8 @@ type ArchiveOptions struct {
 	RedactionFlags       []string
 	WazuhRuleID          string
 	WazuhDecoder         string
+	SignerPrivateKey     ed25519.PrivateKey
+	SignerKeyID          string
 }
 
 // ArchiveAndroidSQLite copies a database and its optional WAL/SHM sidecars into
@@ -177,6 +182,9 @@ func ArchiveAndroidSQLiteWithOptions(databasePath, destinationDir string, option
 		ollamaModel = os.Getenv("OLLAMA_MODEL")
 	}
 	defer func() {
+		if result.ManifestSHA256 == "" || result.ChecksumFileSHA256 == "" {
+			return
+		}
 		if ollamaEndpoint != "" && err == nil {
 			triage, triageErr := triageAcquisitionWithOllama(
 				ollamaEndpoint,
@@ -284,6 +292,7 @@ func ArchiveAndroidSQLiteWithOptions(databasePath, destinationDir string, option
 		RedactionFlags:          options.RedactionFlags,
 		WazuhRuleID:             options.WazuhRuleID,
 		WazuhDecoder:            options.WazuhDecoder,
+		SignerKeyID:             options.SignerKeyID,
 		Errors:                  []string{},
 	}
 	if manifest.OperatorUID == "" {
@@ -328,6 +337,9 @@ func ArchiveAndroidSQLiteWithOptions(databasePath, destinationDir string, option
 	}
 	manifest.JournalMode = sqliteJournalMode(databasePath)
 	scoreAcquisitionManifest(&manifest)
+	if err := signAcquisitionManifest(&manifest, options.SignerPrivateKey); err != nil {
+		return AcquisitionManifest{}, err
+	}
 
 	manifestPath := filepath.Join(tempDir, "acquisition.json")
 	manifestBytes, err := json.MarshalIndent(manifest, "", "  ")
@@ -360,7 +372,6 @@ func ArchiveAndroidSQLiteWithOptions(databasePath, destinationDir string, option
 		if err := os.Remove(destinationDir); err != nil {
 			return AcquisitionManifest{}, fmt.Errorf("release destination reservation: %w", err)
 		}
-		cleanupDestination = false
 	}
 	if err := os.Rename(tempDir, destinationDir); err != nil {
 		return AcquisitionManifest{}, fmt.Errorf("publish acquisition archive: %w", err)
@@ -369,6 +380,56 @@ func ArchiveAndroidSQLiteWithOptions(databasePath, destinationDir string, option
 	cleanupDestination = false
 	result = manifest
 	return result, nil
+}
+
+const manifestSigningDomain = "link-tracker/acquisition-manifest/v1\x00"
+
+func marshalManifestForSigning(manifest AcquisitionManifest) ([]byte, error) {
+	manifest.ManifestSignature = ""
+	return json.Marshal(manifest)
+}
+
+func signAcquisitionManifest(manifest *AcquisitionManifest, privateKey ed25519.PrivateKey) error {
+	if len(privateKey) == 0 && manifest.SignerKeyID == "" {
+		return nil
+	}
+	if len(privateKey) == 0 {
+		return fmt.Errorf("signer private key is required when signer key ID is set")
+	}
+	if manifest.SignerKeyID == "" {
+		return fmt.Errorf("signer key ID is required when signer private key is set")
+	}
+	if len(privateKey) != ed25519.PrivateKeySize {
+		return fmt.Errorf("signer private key has invalid length %d", len(privateKey))
+	}
+	payload, err := marshalManifestForSigning(*manifest)
+	if err != nil {
+		return fmt.Errorf("encode acquisition manifest signing payload: %w", err)
+	}
+	signature := ed25519.Sign(privateKey, append([]byte(manifestSigningDomain), payload...))
+	manifest.ManifestSignature = hex.EncodeToString(signature)
+	return nil
+}
+
+func verifyAcquisitionManifestSignature(manifest AcquisitionManifest, publicKey ed25519.PublicKey) error {
+	if manifest.ManifestSignature == "" {
+		return fmt.Errorf("acquisition manifest signature is missing")
+	}
+	if len(publicKey) != ed25519.PublicKeySize {
+		return fmt.Errorf("signer public key has invalid length %d", len(publicKey))
+	}
+	signature, err := hex.DecodeString(manifest.ManifestSignature)
+	if err != nil {
+		return fmt.Errorf("decode acquisition manifest signature: %w", err)
+	}
+	payload, err := marshalManifestForSigning(manifest)
+	if err != nil {
+		return fmt.Errorf("encode acquisition manifest signing payload: %w", err)
+	}
+	if !ed25519.Verify(publicKey, append([]byte(manifestSigningDomain), payload...), signature) {
+		return fmt.Errorf("acquisition manifest signature verification failed")
+	}
+	return nil
 }
 
 func copyAcquisitionFileWithOptions(

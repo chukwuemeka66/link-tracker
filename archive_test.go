@@ -1,6 +1,7 @@
 package main
 
 import (
+	"crypto/ed25519"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -26,6 +27,11 @@ func TestArchiveAndroidSQLiteCopiesDatabaseAndSidecars(t *testing.T) {
 	}
 
 	destination := filepath.Join(root, "acquisition")
+	seed := make([]byte, ed25519.SeedSize)
+	for i := range seed {
+		seed[i] = byte(i)
+	}
+	privateKey := ed25519.NewKeyFromSeed(seed)
 	manifest, err := ArchiveAndroidSQLiteWithOptions(databasePath, destination, ArchiveOptions{
 		StrictVerify: true,
 		AgentID:      "test-agent",
@@ -60,9 +66,11 @@ func TestArchiveAndroidSQLiteCopiesDatabaseAndSidecars(t *testing.T) {
 				Offset: 512, Length: 64, MIMEType: "application/x-sqlite3", Magic: "SQLite format 3",
 			}},
 		},
-		RedactionFlags: []string{"PII", "TOKEN"},
-		WazuhRuleID:    "sqlite-acquisition",
-		WazuhDecoder:   "archive_go",
+		RedactionFlags:   []string{"PII", "TOKEN"},
+		WazuhRuleID:      "sqlite-acquisition",
+		WazuhDecoder:     "archive_go",
+		SignerPrivateKey: privateKey,
+		SignerKeyID:      "test-signing-key",
 	})
 	if err != nil {
 		t.Fatalf("ArchiveAndroidSQLite() error = %v", err)
@@ -92,6 +100,13 @@ func TestArchiveAndroidSQLiteCopiesDatabaseAndSidecars(t *testing.T) {
 	}
 	if manifest.ManifestSHA256 == "" {
 		t.Fatal("manifest SHA-256 is empty")
+	}
+	if manifest.ManifestSignature == "" || manifest.SignerKeyID != "test-signing-key" {
+		t.Fatalf("manifest signature metadata = %+v", manifest)
+	}
+	publicKey := privateKey.Public().(ed25519.PublicKey)
+	if err := verifyAcquisitionManifestSignature(manifest, publicKey); err != nil {
+		t.Fatalf("verify manifest signature: %v", err)
 	}
 	if manifest.ModelVersion != anomalyModelVersion ||
 		manifest.AnomalyScore < 0 || manifest.AnomalyScore > 1 {
@@ -133,6 +148,9 @@ func TestArchiveAndroidSQLiteCopiesDatabaseAndSidecars(t *testing.T) {
 	}
 	if decoded.Format != "android-sqlite" || len(decoded.Files) != 3 {
 		t.Errorf("decoded manifest = %+v", decoded)
+	}
+	if err := verifyAcquisitionManifestSignature(decoded, publicKey); err != nil {
+		t.Fatalf("verify decoded manifest signature: %v", err)
 	}
 	checksum, err := os.ReadFile(filepath.Join(destination, "acquisition.json.sha256"))
 	if err != nil {
@@ -179,7 +197,7 @@ func TestAnomalyRegistryDetectsNovelOperator(t *testing.T) {
 	}
 }
 
-func TestArchiveAndroidSQLiteEmitsWazuhSuccessAndErrorEvents(t *testing.T) {
+func TestArchiveAndroidSQLiteEmitsWazuhSuccessOnlyAfterPublish(t *testing.T) {
 	root := t.TempDir()
 	databasePath := filepath.Join(root, "messages.db")
 	if err := os.WriteFile(databasePath, []byte("database"), 0600); err != nil {
@@ -187,12 +205,19 @@ func TestArchiveAndroidSQLiteEmitsWazuhSuccessAndErrorEvents(t *testing.T) {
 	}
 	logPath := filepath.Join(root, "wazuh", "acquisitions.json")
 	destination := filepath.Join(root, "acquisition")
+	seed := make([]byte, ed25519.SeedSize)
+	for i := range seed {
+		seed[i] = byte(i + 2)
+	}
+	privateKey := ed25519.NewKeyFromSeed(seed)
 	if _, err := ArchiveAndroidSQLiteWithOptions(databasePath, destination, ArchiveOptions{
-		AgentID:        "wazuh-agent",
-		WazuhLogPath:   logPath,
-		RedactionFlags: []string{"PII"},
-		WazuhRuleID:    "sqlite-acquisition",
-		WazuhDecoder:   "archive_go",
+		AgentID:          "wazuh-agent",
+		WazuhLogPath:     logPath,
+		RedactionFlags:   []string{"PII"},
+		WazuhRuleID:      "sqlite-acquisition",
+		WazuhDecoder:     "archive_go",
+		SignerPrivateKey: privateKey,
+		SignerKeyID:      "wazuh-signing-key",
 	}); err != nil {
 		t.Fatalf("ArchiveAndroidSQLiteWithOptions() error = %v", err)
 	}
@@ -207,8 +232,8 @@ func TestArchiveAndroidSQLiteEmitsWazuhSuccessAndErrorEvents(t *testing.T) {
 		t.Fatalf("read Wazuh log: %v", err)
 	}
 	lines := strings.Split(strings.TrimSpace(string(logBytes)), "\n")
-	if len(lines) != 2 {
-		t.Fatalf("Wazuh event count = %d, want 2; log = %q", len(lines), logBytes)
+	if len(lines) != 1 {
+		t.Fatalf("Wazuh event count = %d, want 1; log = %q", len(lines), logBytes)
 	}
 	var successEvent wazuhAcquisitionEvent
 	if err := json.Unmarshal([]byte(lines[0]), &successEvent); err != nil {
@@ -219,6 +244,8 @@ func TestArchiveAndroidSQLiteEmitsWazuhSuccessAndErrorEvents(t *testing.T) {
 		successEvent.Integration != "archive_go" ||
 		successEvent.ManifestSHA256 == "" ||
 		successEvent.ChecksumFileSHA256 != successEvent.ManifestSHA256 ||
+		successEvent.ManifestSignature == "" ||
+		successEvent.SignerKeyID != "wazuh-signing-key" ||
 		successEvent.SchemaVersion != "1.0" ||
 		successEvent.RuleID != "sqlite-acquisition" ||
 		successEvent.Decoder != "archive_go" ||
@@ -227,13 +254,78 @@ func TestArchiveAndroidSQLiteEmitsWazuhSuccessAndErrorEvents(t *testing.T) {
 		successEvent.ML.IsAnomalous != successEvent.Acquisition.QuarantineRecommended {
 		t.Fatalf("success event = %+v", successEvent)
 	}
-	var errorEvent wazuhAcquisitionEvent
-	if err := json.Unmarshal([]byte(lines[1]), &errorEvent); err != nil {
-		t.Fatalf("decode error event: %v", err)
+}
+
+func TestManifestSignatureDeterministicAndVerifiable(t *testing.T) {
+	seed := make([]byte, ed25519.SeedSize)
+	for i := range seed {
+		seed[i] = byte(i + 1)
 	}
-	if errorEvent.Success || errorEvent.Error == "" ||
-		errorEvent.EventType != "sqlite_acquisition_completed" {
-		t.Fatalf("error event = %+v", errorEvent)
+	privateKey := ed25519.NewKeyFromSeed(seed)
+	publicKey := privateKey.Public().(ed25519.PublicKey)
+	manifest := AcquisitionManifest{
+		Format:        "android-sqlite",
+		SchemaVersion: "1.0",
+		SignerKeyID:   "golden-key",
+		Files: []AcquisitionFile{{
+			Kind:   "database",
+			Name:   "messages.db",
+			SHA256: "abc",
+		}},
+	}
+
+	if err := signAcquisitionManifest(&manifest, privateKey); err != nil {
+		t.Fatalf("signAcquisitionManifest() error = %v", err)
+	}
+	firstSignature := manifest.ManifestSignature
+	if firstSignature == "" {
+		t.Fatal("manifest signature is empty")
+	}
+	if err := signAcquisitionManifest(&manifest, privateKey); err != nil {
+		t.Fatalf("second signAcquisitionManifest() error = %v", err)
+	}
+	if manifest.ManifestSignature != firstSignature {
+		t.Fatalf("signature is not deterministic: %q != %q", manifest.ManifestSignature, firstSignature)
+	}
+	if err := verifyAcquisitionManifestSignature(manifest, publicKey); err != nil {
+		t.Fatalf("verifyAcquisitionManifestSignature() error = %v", err)
+	}
+
+	tampered := manifest
+	tampered.Format = "tampered"
+	if err := verifyAcquisitionManifestSignature(tampered, publicKey); err == nil {
+		t.Fatal("tampered manifest signature verified")
+	}
+
+	manifest.ManifestSignature = "different"
+	payloadA, err := marshalManifestForSigning(manifest)
+	if err != nil {
+		t.Fatalf("marshalManifestForSigning() error = %v", err)
+	}
+	manifest.ManifestSignature = ""
+	payloadB, err := marshalManifestForSigning(manifest)
+	if err != nil {
+		t.Fatalf("marshalManifestForSigning() error = %v", err)
+	}
+	if string(payloadA) != string(payloadB) {
+		t.Fatal("manifest signature field affected signing payload")
+	}
+}
+
+func TestSignAcquisitionManifestRejectsInvalidConfiguration(t *testing.T) {
+	manifest := AcquisitionManifest{SignerKeyID: "key"}
+	if err := signAcquisitionManifest(&manifest, nil); err == nil {
+		t.Fatal("signAcquisitionManifest() accepted key ID without private key")
+	}
+
+	manifest = AcquisitionManifest{}
+	if err := signAcquisitionManifest(&manifest, ed25519.NewKeyFromSeed(make([]byte, ed25519.SeedSize))); err == nil {
+		t.Fatal("signAcquisitionManifest() accepted private key without key ID")
+	}
+
+	manifest = AcquisitionManifest{SignerKeyID: "key"}
+	if err := signAcquisitionManifest(&manifest, ed25519.PrivateKey{1, 2, 3}); err == nil {
+		t.Fatal("signAcquisitionManifest() accepted invalid private key length")
 	}
 }
 

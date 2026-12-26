@@ -17,6 +17,8 @@ type wazuhAcquisitionEvent struct {
 	Decoder            string               `json:"decoder,omitempty"`
 	ManifestSHA256     string               `json:"manifest_sha256"`
 	ChecksumFileSHA256 string               `json:"checksum_file_sha256"`
+	ManifestSignature  string               `json:"manifest_signature,omitempty"`
+	SignerKeyID        string               `json:"signer_key_id,omitempty"`
 	Format             string               `json:"format"`
 	JournalMode        string               `json:"journal_mode"`
 	WALPresent         bool                 `json:"wal_present"`
@@ -59,6 +61,8 @@ func emitWazuhAcquisitionEvent(
 		Decoder:            manifest.WazuhDecoder,
 		ManifestSHA256:     manifest.ManifestSHA256,
 		ChecksumFileSHA256: manifest.ChecksumFileSHA256,
+		ManifestSignature:  manifest.ManifestSignature,
+		SignerKeyID:        manifest.SignerKeyID,
 		Format:             manifest.Format,
 		JournalMode:        manifest.JournalMode,
 		WALPresent:         manifest.WALPresent,
