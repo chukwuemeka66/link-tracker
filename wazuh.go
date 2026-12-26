@@ -10,8 +10,11 @@ import (
 
 type wazuhAcquisitionEvent struct {
 	Timestamp          string               `json:"timestamp"`
+	SchemaVersion      string               `json:"schema_version"`
 	Integration        string               `json:"integration"`
 	EventType          string               `json:"event_type"`
+	RuleID             string               `json:"rule_id,omitempty"`
+	Decoder            string               `json:"decoder,omitempty"`
 	ManifestSHA256     string               `json:"manifest_sha256"`
 	ChecksumFileSHA256 string               `json:"checksum_file_sha256"`
 	Format             string               `json:"format"`
@@ -25,6 +28,7 @@ type wazuhAcquisitionEvent struct {
 	HostOS             string               `json:"host_os"`
 	PublishMode        string               `json:"publish_mode"`
 	OperatorUID        string               `json:"operator_uid,omitempty"`
+	RedactionFlags     []string             `json:"redaction_flags"`
 	FileCount          int                  `json:"file_count"`
 	HashMismatches     int                  `json:"hash_mismatches"`
 	MissingSidecars    []string             `json:"missing_sidecars"`
@@ -48,8 +52,11 @@ func emitWazuhAcquisitionEvent(
 ) error {
 	event := wazuhAcquisitionEvent{
 		Timestamp:          time.Now().UTC().Format(time.RFC3339Nano),
+		SchemaVersion:      "1.0",
 		Integration:        "archive_go",
 		EventType:          "sqlite_acquisition_completed",
+		RuleID:             manifest.WazuhRuleID,
+		Decoder:            manifest.WazuhDecoder,
 		ManifestSHA256:     manifest.ManifestSHA256,
 		ChecksumFileSHA256: manifest.ChecksumFileSHA256,
 		Format:             manifest.Format,
@@ -63,6 +70,7 @@ func emitWazuhAcquisitionEvent(
 		HostOS:             manifest.HostOS,
 		PublishMode:        manifest.PublishMode,
 		OperatorUID:        manifest.OperatorUID,
+		RedactionFlags:     manifest.RedactionFlags,
 		FileCount:          len(manifest.Files),
 		MissingSidecars:    manifest.MissingOptionalSidecars,
 		Errors:             manifest.Errors,

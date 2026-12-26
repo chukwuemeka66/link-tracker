@@ -29,6 +29,15 @@ The destination directory must not already exist. The archive contains the
 copied database files and `acquisition.json`, which records each file's size and
 SHA-256 hash. The database is required; WAL and SHM sidecars are optional.
 
+The manifest supports optional forensic provenance and storage context through
+`ArchiveOptions.SourceProvenance`, `ArchiveOptions.StorageCryptoContext`, and
+`ArchiveOptions.CarvingRecovery`. These records include platform/account,
+acquisition method, authorization reference, partition/filesystem mapping,
+lawful key-escrow status, bad-block and raw-image offsets, SQLite freelist and
+unallocated-page counts, recovered WAL frame ranges, rollback-journal status,
+and metadata-only carved MIME/magic hits. Raw carved blobs are intentionally
+not embedded in `acquisition.json`.
+
 Each manifest and file receives an EWMA z-score anomaly result. The baseline is
 keyed by agent ID, host OS, and mount namespace. Set `WazuhLogPath` in
 `ArchiveOptions` (or the `WAZUH_LOG_PATH` environment variable) to append a
@@ -49,6 +58,10 @@ The event uses the exact `integration`, `event_type`, manifest/checksum,
 provenance, file-integrity, and `ml` fields shown in the Wazuh contract. It
 also includes the acquisition manifest and Ollama triage on success.
 
+The contract version is recorded as `schema_version`. Wazuh rule/decoder
+alignment is supplied through `WazuhRuleID` and `WazuhDecoder`; redaction
+flags are supplied through `RedactionFlags`.
+
 For deterministic localhost Ollama triage, configure an endpoint and model:
 
 ```go
@@ -67,6 +80,11 @@ The endpoint must use `localhost` or a loopback IP. The request contains only
 the compact manifest summary and an enforced JSON schema; the model cannot
 decide hash validity. Its `requires_human_review` result is overridden to true
 when anomaly quarantine or acquisition errors require review.
+
+Ollama triage includes schema version, prompt/model SHA-256 digests,
+redaction flags, confidence, and rationale. The model's confidence and
+rationale are validated, while prompt/model digest and redaction metadata are
+added by the local caller.
 
 ## Read-only container inspection
 

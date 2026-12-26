@@ -29,6 +29,40 @@ func TestArchiveAndroidSQLiteCopiesDatabaseAndSidecars(t *testing.T) {
 	manifest, err := ArchiveAndroidSQLiteWithOptions(databasePath, destination, ArchiveOptions{
 		StrictVerify: true,
 		AgentID:      "test-agent",
+		SourceProvenance: SourceProvenance{
+			Platform:                        "Android",
+			AccountOrPackageID:              "com.example.messages",
+			AcquisitionMethod:               "ADB",
+			TimezoneOffset:                  "+01:00",
+			CaseID:                          "CASE-001",
+			WarrantOrAuthorizationReference: "AUTH-001",
+		},
+		StorageCryptoContext: StorageCryptoContext{
+			PartitionFilesystemMap: []PartitionFilesystemEntry{{
+				Partition: "userdata", Filesystem: "ext4", Offset: 4096, Length: 8192,
+			}},
+			FBEKeyEscrow: KeyEscrowStatus{
+				Status: "lawfully-held", LawfullyHeld: true, EvidenceReference: "escrow-001",
+			},
+			BadBlockSectorMaps: []BadBlockSectorMap{{
+				Name: "surface", StartSector: 10, EndSector: 12, Reason: "read failure",
+			}},
+			RawImageOffsets: []RawImageOffset{{
+				Name: "userdata", Offset: 4096, Length: 8192,
+			}},
+		},
+		CarvingRecovery: CarvingRecoveryContext{
+			FreelistPageCount:       2,
+			UnallocatedPageCount:    3,
+			RecoveredWALFrameRanges: []WALFrameRange{{StartFrame: 4, EndFrame: 7}},
+			RollbackJournalStatus:   "TRUNCATE",
+			CarvedMIMEMagicHits: []CarvedMIMEMagicHit{{
+				Offset: 512, Length: 64, MIMEType: "application/x-sqlite3", Magic: "SQLite format 3",
+			}},
+		},
+		RedactionFlags: []string{"PII", "TOKEN"},
+		WazuhRuleID:    "sqlite-acquisition",
+		WazuhDecoder:   "archive_go",
 	})
 	if err != nil {
 		t.Fatalf("ArchiveAndroidSQLite() error = %v", err)
@@ -46,6 +80,15 @@ func TestArchiveAndroidSQLiteCopiesDatabaseAndSidecars(t *testing.T) {
 	}
 	if manifest.AgentID != "test-agent" || manifest.StagingDir == "" {
 		t.Fatalf("run metadata = %+v", manifest)
+	}
+	if manifest.SchemaVersion != "1.0" ||
+		manifest.SourceProvenance.Platform != "Android" ||
+		manifest.StorageCryptoContext.FBEKeyEscrow.Status != "lawfully-held" ||
+		manifest.CarvingRecovery.FreelistPageCount != 2 ||
+		len(manifest.RedactionFlags) != 2 ||
+		manifest.WazuhRuleID != "sqlite-acquisition" ||
+		manifest.WazuhDecoder != "archive_go" {
+		t.Fatalf("forensic contract metadata = %+v", manifest)
 	}
 	if manifest.ManifestSHA256 == "" {
 		t.Fatal("manifest SHA-256 is empty")
@@ -145,8 +188,11 @@ func TestArchiveAndroidSQLiteEmitsWazuhSuccessAndErrorEvents(t *testing.T) {
 	logPath := filepath.Join(root, "wazuh", "acquisitions.json")
 	destination := filepath.Join(root, "acquisition")
 	if _, err := ArchiveAndroidSQLiteWithOptions(databasePath, destination, ArchiveOptions{
-		AgentID:      "wazuh-agent",
-		WazuhLogPath: logPath,
+		AgentID:        "wazuh-agent",
+		WazuhLogPath:   logPath,
+		RedactionFlags: []string{"PII"},
+		WazuhRuleID:    "sqlite-acquisition",
+		WazuhDecoder:   "archive_go",
 	}); err != nil {
 		t.Fatalf("ArchiveAndroidSQLiteWithOptions() error = %v", err)
 	}
@@ -173,6 +219,10 @@ func TestArchiveAndroidSQLiteEmitsWazuhSuccessAndErrorEvents(t *testing.T) {
 		successEvent.Integration != "archive_go" ||
 		successEvent.ManifestSHA256 == "" ||
 		successEvent.ChecksumFileSHA256 != successEvent.ManifestSHA256 ||
+		successEvent.SchemaVersion != "1.0" ||
+		successEvent.RuleID != "sqlite-acquisition" ||
+		successEvent.Decoder != "archive_go" ||
+		len(successEvent.RedactionFlags) != 1 ||
 		successEvent.ML.AnomalyScore != successEvent.Acquisition.AnomalyScore ||
 		successEvent.ML.IsAnomalous != successEvent.Acquisition.QuarantineRecommended {
 		t.Fatalf("success event = %+v", successEvent)
@@ -201,7 +251,9 @@ func TestTriageAcquisitionWithOllama(t *testing.T) {
 			"risk_level":"LOW",
 			"likely_causes":["active WAL checkpoint"],
 			"next_forensic_checks":["check SQLite PRAGMA wal_checkpoint"],
-			"requires_human_review":false
+			"requires_human_review":false,
+			"confidence":0.9,
+			"rationale":"WAL state is consistent with an active checkpoint"
 		}`
 		if err := json.NewEncoder(w).Encode(response); err != nil {
 			t.Errorf("encode Ollama response: %v", err)
@@ -215,6 +267,7 @@ func TestTriageAcquisitionWithOllama(t *testing.T) {
 		ChecksumFileSHA256:    "manifest",
 		AnomalyScore:          0.2,
 		QuarantineRecommended: true,
+		RedactionFlags:        []string{"PII", "TOKEN"},
 	}
 	triage, err := triageAcquisitionWithOllama(
 		server.URL, "test-model", 5*time.Second, manifest,
@@ -225,9 +278,21 @@ func TestTriageAcquisitionWithOllama(t *testing.T) {
 	if triage.RiskLevel != "LOW" || !triage.RequiresHumanReview {
 		t.Fatalf("triage = %+v", triage)
 	}
+	if triage.SchemaVersion != "1.0" || triage.PromptSHA256 == "" ||
+		triage.ModelSHA256 == "" || triage.Confidence != 0.9 ||
+		triage.Rationale == "" {
+		t.Fatalf("triage contract = %+v", triage)
+	}
 	if request.Model != "test-model" || request.Stream ||
 		request.Format["type"] != "object" || len(request.Messages) != 2 {
 		t.Fatalf("Ollama request = %+v", request)
+	}
+	var input ollamaTriageInput
+	if err := json.Unmarshal([]byte(request.Messages[1].Content), &input); err != nil {
+		t.Fatalf("decode Ollama input: %v", err)
+	}
+	if input.SchemaVersion != "1.0" || len(input.RedactionFlags) != 2 {
+		t.Fatalf("Ollama input contract = %+v", input)
 	}
 }
 
@@ -238,7 +303,9 @@ func TestArchiveAndroidSQLiteAttachesOllamaTriage(t *testing.T) {
 			"risk_level":"MEDIUM",
 			"likely_causes":["permission denial"],
 			"next_forensic_checks":["check auditd"],
-			"requires_human_review":false
+			"requires_human_review":false,
+			"confidence":0.8,
+			"rationale":"The acquisition was denied by a permission boundary"
 		}`
 		if err := json.NewEncoder(w).Encode(response); err != nil {
 			t.Errorf("encode Ollama response: %v", err)

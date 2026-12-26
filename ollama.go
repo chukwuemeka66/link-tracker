@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -15,9 +17,16 @@ type OllamaTriage struct {
 	LikelyCauses        []string `json:"likely_causes"`
 	NextForensicChecks  []string `json:"next_forensic_checks"`
 	RequiresHumanReview bool     `json:"requires_human_review"`
+	SchemaVersion       string   `json:"schema_version"`
+	PromptSHA256        string   `json:"prompt_sha256"`
+	ModelSHA256         string   `json:"model_sha256"`
+	Confidence          float64  `json:"confidence"`
+	Rationale           string   `json:"rationale"`
+	RedactionFlags      []string `json:"redaction_flags"`
 }
 
 type ollamaTriageInput struct {
+	SchemaVersion           string   `json:"schema_version"`
 	ManifestSHA256          string   `json:"manifest_sha256"`
 	ChecksumFileSHA256      string   `json:"checksum_file_sha256"`
 	Format                  string   `json:"format"`
@@ -29,6 +38,7 @@ type ollamaTriageInput struct {
 	MissingOptionalSidecars []string `json:"missing_optional_sidecars"`
 	Errors                  []string `json:"errors"`
 	WazuhCorrelationIDs     []string `json:"wazuh_correlation_ids"`
+	RedactionFlags          []string `json:"redaction_flags"`
 	ML                      struct {
 		AnomalyScore float64 `json:"anomaly_score"`
 		IsAnomalous  bool    `json:"is_anomalous"`
@@ -68,6 +78,7 @@ func triageAcquisitionWithOllama(
 	}
 
 	input := ollamaTriageInput{
+		SchemaVersion:           "1.0",
 		ManifestSHA256:          manifest.ManifestSHA256,
 		ChecksumFileSHA256:      manifest.ChecksumFileSHA256,
 		Format:                  manifest.Format,
@@ -79,6 +90,7 @@ func triageAcquisitionWithOllama(
 		MissingOptionalSidecars: manifest.MissingOptionalSidecars,
 		Errors:                  manifest.Errors,
 		WazuhCorrelationIDs:     []string{manifest.ManifestSHA256},
+		RedactionFlags:          manifest.RedactionFlags,
 	}
 	input.ML.AnomalyScore = manifest.AnomalyScore
 	input.ML.IsAnomalous = manifest.QuarantineRecommended
@@ -92,12 +104,13 @@ func triageAcquisitionWithOllama(
 		Stream: false,
 		Format: ollamaTriageSchema(),
 	}
+	systemPrompt := "Return only the required JSON triage object. Never decide hash validity."
 	request.Messages = append(request.Messages, struct {
 		Role    string `json:"role"`
 		Content string `json:"content"`
 	}{
 		Role:    "system",
-		Content: "Return only the required JSON triage object. Never decide hash validity.",
+		Content: systemPrompt,
 	})
 	request.Messages = append(request.Messages, struct {
 		Role    string `json:"role"`
@@ -145,6 +158,10 @@ func triageAcquisitionWithOllama(
 	if err := validateOllamaTriage(&triage, manifest); err != nil {
 		return OllamaTriage{}, err
 	}
+	triage.SchemaVersion = "1.0"
+	triage.PromptSHA256 = sha256String(systemPrompt + string(payload))
+	triage.ModelSHA256 = sha256String(model)
+	triage.RedactionFlags = manifest.RedactionFlags
 	return triage, nil
 }
 
@@ -189,12 +206,23 @@ func ollamaTriageSchema() map[string]any {
 				"minItems": 1,
 			},
 			"requires_human_review": map[string]any{"type": "boolean"},
+			"confidence": map[string]any{
+				"type":    "number",
+				"minimum": 0,
+				"maximum": 1,
+			},
+			"rationale": map[string]any{
+				"type":      "string",
+				"minLength": 1,
+			},
 		},
 		"required": []string{
 			"risk_level",
 			"likely_causes",
 			"next_forensic_checks",
 			"requires_human_review",
+			"confidence",
+			"rationale",
 		},
 		"additionalProperties": false,
 	}
@@ -212,8 +240,19 @@ func validateOllamaTriage(triage *OllamaTriage, manifest AcquisitionManifest) er
 	if len(triage.NextForensicChecks) == 0 {
 		return fmt.Errorf("Ollama triage has no next_forensic_checks")
 	}
+	if triage.Confidence < 0 || triage.Confidence > 1 {
+		return fmt.Errorf("Ollama triage has invalid confidence")
+	}
+	if triage.Rationale == "" {
+		return fmt.Errorf("Ollama triage has no rationale")
+	}
 	if manifest.QuarantineRecommended || len(manifest.Errors) > 0 {
 		triage.RequiresHumanReview = true
 	}
 	return nil
+}
+
+func sha256String(value string) string {
+	sum := sha256.Sum256([]byte(value))
+	return hex.EncodeToString(sum[:])
 }

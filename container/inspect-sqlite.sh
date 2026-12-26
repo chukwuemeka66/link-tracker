@@ -125,13 +125,23 @@ if [ -n "$SHM_NAME" ]; then
 fi
 
 FORMAT=$(jq -r '.format' "$MANIFEST")
+SCHEMA_VERSION=$(jq -r '.schema_version // "1.0"' "$MANIFEST")
 ACQUIRED_AT=$(jq -r '.acquired_at' "$MANIFEST")
 SOURCE=$(jq -r '.source' "$MANIFEST")
+SOURCE_PROVENANCE=$(jq -c '.source_provenance // {}' "$MANIFEST")
+STORAGE_CRYPTO_CONTEXT=$(jq -c '.storage_crypto_context // {}' "$MANIFEST")
+CARVING_RECOVERY=$(jq -c '.carving_recovery // {}' "$MANIFEST")
+REDACTION_FLAGS=$(jq -c '.redaction_flags // []' "$MANIFEST")
 
 jq -n \
 	--arg format "$FORMAT" \
+	--arg schema_version "$SCHEMA_VERSION" \
 	--arg acquired_at "$ACQUIRED_AT" \
 	--arg source "$SOURCE" \
+	--argjson source_provenance "$SOURCE_PROVENANCE" \
+	--argjson storage_crypto_context "$STORAGE_CRYPTO_CONTEXT" \
+	--argjson carving_recovery "$CARVING_RECOVERY" \
+	--argjson redaction_flags "$REDACTION_FLAGS" \
 	--arg database "$DATABASE_NAME" \
 	--arg database_hash "$DATABASE_HASH" \
 	--argjson database_size "$DATABASE_SIZE" \
@@ -147,8 +157,13 @@ jq -n \
 	--arg shm_hash "$SHM_HASH" \
 	'{
 		format: $format,
+		schema_version: $schema_version,
 		acquired_at: $acquired_at,
 		source: $source,
+		source_provenance: $source_provenance,
+		storage_crypto_context: $storage_crypto_context,
+		carving_recovery: $carving_recovery,
+		redaction_flags: $redaction_flags,
 		database: {
 			name: $database,
 			size: $database_size,

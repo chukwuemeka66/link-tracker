@@ -34,47 +34,127 @@ type AcquisitionFile struct {
 	QuarantineRecommended bool    `json:"quarantine_recommended"`
 }
 
+type SourceProvenance struct {
+	Platform                        string `json:"platform"`
+	AccountOrPackageID              string `json:"account_or_package_id,omitempty"`
+	AcquisitionMethod               string `json:"acquisition_method"`
+	TimezoneOffset                  string `json:"timezone_offset,omitempty"`
+	CaseID                          string `json:"case_id,omitempty"`
+	WarrantOrAuthorizationReference string `json:"warrant_or_authorization_reference,omitempty"`
+}
+
+type KeyEscrowStatus struct {
+	Status            string `json:"status"`
+	LawfullyHeld      bool   `json:"lawfully_held"`
+	EvidenceReference string `json:"evidence_reference,omitempty"`
+}
+
+type PartitionFilesystemEntry struct {
+	Partition  string `json:"partition"`
+	Filesystem string `json:"filesystem"`
+	Offset     int64  `json:"offset,omitempty"`
+	Length     int64  `json:"length,omitempty"`
+	MountPoint string `json:"mount_point,omitempty"`
+}
+
+type BadBlockSectorMap struct {
+	Name        string `json:"name"`
+	StartSector int64  `json:"start_sector"`
+	EndSector   int64  `json:"end_sector"`
+	Reason      string `json:"reason,omitempty"`
+}
+
+type RawImageOffset struct {
+	Name   string `json:"name"`
+	Offset int64  `json:"offset"`
+	Length int64  `json:"length,omitempty"`
+}
+
+type StorageCryptoContext struct {
+	PartitionFilesystemMap []PartitionFilesystemEntry `json:"partition_filesystem_map"`
+	FBEKeyEscrow           KeyEscrowStatus            `json:"fbe_key_escrow"`
+	BitLockerKeyEscrow     KeyEscrowStatus            `json:"bitlocker_key_escrow"`
+	LUKSKeyEscrow          KeyEscrowStatus            `json:"luks_key_escrow"`
+	BadBlockSectorMaps     []BadBlockSectorMap        `json:"bad_block_sector_maps"`
+	RawImageOffsets        []RawImageOffset           `json:"raw_image_offsets"`
+}
+
+type WALFrameRange struct {
+	StartFrame int64 `json:"start_frame"`
+	EndFrame   int64 `json:"end_frame"`
+}
+
+type CarvedMIMEMagicHit struct {
+	Offset       int64  `json:"offset"`
+	Length       int64  `json:"length"`
+	MIMEType     string `json:"mime_type"`
+	Magic        string `json:"magic"`
+	SHA256       string `json:"sha256,omitempty"`
+	ArtifactPath string `json:"artifact_path,omitempty"`
+}
+
+type CarvingRecoveryContext struct {
+	FreelistPageCount       int64                `json:"freelist_page_count"`
+	UnallocatedPageCount    int64                `json:"unallocated_page_count"`
+	RecoveredWALFrameRanges []WALFrameRange      `json:"recovered_wal_frame_ranges"`
+	RollbackJournalStatus   string               `json:"rollback_journal_status"`
+	CarvedMIMEMagicHits     []CarvedMIMEMagicHit `json:"carved_mime_magic_hits"`
+}
+
 type AcquisitionManifest struct {
-	Format                  string            `json:"format"`
-	AcquiredAt              time.Time         `json:"acquired_at"`
-	Source                  string            `json:"source"`
-	Files                   []AcquisitionFile `json:"files"`
-	WALPresent              bool              `json:"wal_present"`
-	SHMPresent              bool              `json:"shm_present"`
-	WALSize                 int64             `json:"wal_size"`
-	SHMSize                 int64             `json:"shm_size"`
-	WALSizeDelta            int64             `json:"wal_size_delta"`
-	WALToDBRatio            float64           `json:"wal_to_db_ratio"`
-	JournalMode             string            `json:"journal_mode"`
-	MissingOptionalSidecars []string          `json:"missing_optional_sidecars"`
-	AgentID                 string            `json:"agent_id,omitempty"`
-	DeviceSerialHash        string            `json:"device_serial_hash,omitempty"`
-	MountNamespace          string            `json:"mount_namespace,omitempty"`
-	HostOS                  string            `json:"host_os"`
-	StagingDir              string            `json:"staging_dir"`
-	StagingFSType           string            `json:"staging_fs_type,omitempty"`
-	PublishMode             string            `json:"publish_mode"`
-	OperatorUID             string            `json:"operator_uid,omitempty"`
-	Errors                  []string          `json:"errors"`
-	ManifestSHA256          string            `json:"-"`
-	ChecksumFileSHA256      string            `json:"-"`
-	AnomalyScore            float64           `json:"anomaly_score"`
-	ModelVersion            string            `json:"model_version"`
-	QuarantineRecommended   bool              `json:"quarantine_recommended"`
-	OllamaTriage            *OllamaTriage     `json:"ollama_triage,omitempty"`
+	Format                  string                 `json:"format"`
+	SchemaVersion           string                 `json:"schema_version"`
+	AcquiredAt              time.Time              `json:"acquired_at"`
+	Source                  string                 `json:"source"`
+	SourceProvenance        SourceProvenance       `json:"source_provenance"`
+	StorageCryptoContext    StorageCryptoContext   `json:"storage_crypto_context"`
+	CarvingRecovery         CarvingRecoveryContext `json:"carving_recovery"`
+	Files                   []AcquisitionFile      `json:"files"`
+	WALPresent              bool                   `json:"wal_present"`
+	SHMPresent              bool                   `json:"shm_present"`
+	WALSize                 int64                  `json:"wal_size"`
+	SHMSize                 int64                  `json:"shm_size"`
+	WALSizeDelta            int64                  `json:"wal_size_delta"`
+	WALToDBRatio            float64                `json:"wal_to_db_ratio"`
+	JournalMode             string                 `json:"journal_mode"`
+	MissingOptionalSidecars []string               `json:"missing_optional_sidecars"`
+	AgentID                 string                 `json:"agent_id,omitempty"`
+	DeviceSerialHash        string                 `json:"device_serial_hash,omitempty"`
+	MountNamespace          string                 `json:"mount_namespace,omitempty"`
+	HostOS                  string                 `json:"host_os"`
+	StagingDir              string                 `json:"staging_dir"`
+	StagingFSType           string                 `json:"staging_fs_type,omitempty"`
+	PublishMode             string                 `json:"publish_mode"`
+	OperatorUID             string                 `json:"operator_uid,omitempty"`
+	RedactionFlags          []string               `json:"redaction_flags"`
+	WazuhRuleID             string                 `json:"wazuh_rule_id,omitempty"`
+	WazuhDecoder            string                 `json:"wazuh_decoder,omitempty"`
+	Errors                  []string               `json:"errors"`
+	ManifestSHA256          string                 `json:"-"`
+	ChecksumFileSHA256      string                 `json:"-"`
+	AnomalyScore            float64                `json:"anomaly_score"`
+	ModelVersion            string                 `json:"model_version"`
+	QuarantineRecommended   bool                   `json:"quarantine_recommended"`
+	OllamaTriage            *OllamaTriage          `json:"ollama_triage,omitempty"`
 }
 
 type ArchiveOptions struct {
-	StrictVerify     bool
-	AgentID          string
-	DeviceSerialHash string
-	MountNamespace   string
-	StagingFSType    string
-	OperatorUID      string
-	WazuhLogPath     string
-	OllamaEndpoint   string
-	OllamaModel      string
-	OllamaTimeout    time.Duration
+	StrictVerify         bool
+	AgentID              string
+	DeviceSerialHash     string
+	MountNamespace       string
+	StagingFSType        string
+	OperatorUID          string
+	WazuhLogPath         string
+	OllamaEndpoint       string
+	OllamaModel          string
+	OllamaTimeout        time.Duration
+	SourceProvenance     SourceProvenance
+	StorageCryptoContext StorageCryptoContext
+	CarvingRecovery      CarvingRecoveryContext
+	RedactionFlags       []string
+	WazuhRuleID          string
+	WazuhDecoder         string
 }
 
 // ArchiveAndroidSQLite copies a database and its optional WAL/SHM sidecars into
@@ -186,8 +266,12 @@ func ArchiveAndroidSQLiteWithOptions(databasePath, destinationDir string, option
 
 	manifest := AcquisitionManifest{
 		Format:                  "android-sqlite",
+		SchemaVersion:           "1.0",
 		AcquiredAt:              time.Now().UTC(),
 		Source:                  databasePath,
+		SourceProvenance:        options.SourceProvenance,
+		StorageCryptoContext:    options.StorageCryptoContext,
+		CarvingRecovery:         options.CarvingRecovery,
 		MissingOptionalSidecars: []string{},
 		AgentID:                 options.AgentID,
 		DeviceSerialHash:        options.DeviceSerialHash,
@@ -197,6 +281,9 @@ func ArchiveAndroidSQLiteWithOptions(databasePath, destinationDir string, option
 		StagingFSType:           options.StagingFSType,
 		PublishMode:             "atomic-rename",
 		OperatorUID:             options.OperatorUID,
+		RedactionFlags:          options.RedactionFlags,
+		WazuhRuleID:             options.WazuhRuleID,
+		WazuhDecoder:            options.WazuhDecoder,
 		Errors:                  []string{},
 	}
 	if manifest.OperatorUID == "" {
