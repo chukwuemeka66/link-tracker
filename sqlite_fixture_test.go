@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"os/exec"
@@ -85,6 +86,20 @@ func TestGenerateControlledSQLiteFixtures(t *testing.T) {
 	) {
 		t.Fatalf("DELETE fixture has no journal payload occurrence: %+v", deleteFixture.PayloadOccurrences)
 	}
+	deleteOffset := fixturePayloadOffset(
+		t,
+		output,
+		deleteFixture.PayloadOccurrences,
+		"delete.db-journal",
+		"DELETED-ROW-CONTROLLED-FIXTURE",
+	)
+	assertFixtureCarve(
+		t,
+		output,
+		deleteFixture.Sidecars[0],
+		"DELETED-ROW-CONTROLLED-FIXTURE",
+		deleteOffset,
+	)
 
 	walFixture := groundTruth.Fixtures["wal"]
 	if walFixture.JournalMode != "WAL" ||
@@ -108,12 +123,27 @@ func TestGenerateControlledSQLiteFixtures(t *testing.T) {
 	) {
 		t.Fatalf("WAL fixture has no WAL payload occurrence: %+v", walFixture.PayloadOccurrences)
 	}
+	walOffset := fixturePayloadOffset(
+		t,
+		output,
+		walFixture.PayloadOccurrences,
+		"wal.db-wal",
+		"DELETED-ROW-CONTROLLED-FIXTURE",
+	)
+	assertFixtureCarve(
+		t,
+		output,
+		walFixture.Sidecars[0],
+		"DELETED-ROW-CONTROLLED-FIXTURE",
+		walOffset,
+	)
 
 	secondOutput := filepath.Join(t.TempDir(), "fixtures")
 	secondCommand := exec.Command(python, generator, "--output", secondOutput)
 	if commandOutput, err := secondCommand.CombinedOutput(); err != nil {
 		t.Fatalf("generate second fixture set: %v\n%s", err, commandOutput)
 	}
+
 	secondGroundTruth, err := os.ReadFile(filepath.Join(secondOutput, "ground-truth.json"))
 	if err != nil {
 		t.Fatalf("read second ground truth: %v", err)
@@ -121,6 +151,85 @@ func TestGenerateControlledSQLiteFixtures(t *testing.T) {
 	if string(secondGroundTruth) != string(groundTruthBytes) {
 		t.Fatal("ground truth differs across deterministic fixture generation")
 	}
+}
+
+func assertFixtureCarve(
+	t *testing.T,
+	output, fileName, payload string,
+	expectedOffset int,
+) {
+	t.Helper()
+	sourcePath := filepath.Join(output, fileName)
+	source, err := os.Open(sourcePath)
+	if err != nil {
+		t.Fatalf("open fixture %s: %v", fileName, err)
+	}
+	defer source.Close()
+	info, err := source.Stat()
+	if err != nil {
+		t.Fatalf("stat fixture %s: %v", fileName, err)
+	}
+
+	result, err := CarveImage(
+		context.Background(),
+		source,
+		info.Size(),
+		CarveOptions{
+			Workers:       4,
+			RangeSize:     512,
+			CaptureLength: int64(len(payload)),
+			Signatures: []MagicSignature{{
+				Name:  "controlled-deleted-row",
+				MIME:  "application/x-sqlite-recovered",
+				Magic: []byte(payload),
+			}},
+		},
+	)
+	if err != nil {
+		t.Fatalf("carve fixture %s: %v", fileName, err)
+	}
+	if len(result.Hits) == 0 {
+		t.Fatalf("fixture %s has no recovered payload hit", fileName)
+	}
+	if result.Hits[0].Offset != int64(expectedOffset) ||
+		result.Hits[0].Length != int64(len(payload)) ||
+		result.Hits[0].MIMEType != "application/x-sqlite-recovered" ||
+		result.WorkerCount != 4 {
+		t.Fatalf("fixture %s carve result = %+v", fileName, result)
+	}
+
+}
+
+func fixturePayloadOffset(
+	t *testing.T,
+	output string,
+	occurrences []struct {
+		File   string `json:"file"`
+		Offset int    `json:"offset"`
+		Length int    `json:"length"`
+	},
+	expectedFile string,
+	expectedPayload string,
+) int {
+	t.Helper()
+	for _, occurrence := range occurrences {
+		if occurrence.File != expectedFile ||
+			occurrence.Offset < 0 ||
+			occurrence.Length != len(expectedPayload) {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join(output, occurrence.File))
+		if err != nil {
+			t.Fatalf("read occurrence file %s: %v", occurrence.File, err)
+		}
+		end := occurrence.Offset + occurrence.Length
+		if end <= len(data) &&
+			string(data[occurrence.Offset:end]) == expectedPayload {
+			return occurrence.Offset
+		}
+	}
+	t.Fatalf("payload occurrence not found in %s", expectedFile)
+	return -1
 }
 
 func fixturePayloadOccurrence(

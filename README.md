@@ -139,3 +139,16 @@ The ground truth records the known deleted row, expected visible/recovered rows,
 page size, rollback-journal records, WAL frame offsets, and raw payload offsets.
 The generator intentionally exits helper processes without normal SQLite
 cleanup so the rollback journal and uncheckpointed WAL frames remain intact.
+
+## Parallel offset carving
+
+`CarveImage` uses a bounded worker pool and deterministic overlapping range
+jobs. It accepts any `io.ReaderAt`, so large images can be carved by offset
+without loading the full artifact into memory. Range size, worker count,
+capture size, hit count, and range count are capped.
+
+The caller supplies magic signatures and may set `ArtifactDir`. When set,
+raw captures are written as sparse files with source offsets preserved;
+`acquisition.json` receives metadata only through `ApplyCarveResult`. The
+contract records bytes/ranges scanned, worker count, I/O wait, duration,
+throughput, bad-block skips, and carve hits by MIME.

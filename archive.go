@@ -73,6 +73,7 @@ type RawImageOffset struct {
 
 type StorageCryptoContext struct {
 	PartitionFilesystemMap []PartitionFilesystemEntry `json:"partition_filesystem_map"`
+	FSType                 string                     `json:"fs_type,omitempty"`
 	FBEKeyEscrow           KeyEscrowStatus            `json:"fbe_key_escrow"`
 	BitLockerKeyEscrow     KeyEscrowStatus            `json:"bitlocker_key_escrow"`
 	LUKSKeyEscrow          KeyEscrowStatus            `json:"luks_key_escrow"`
@@ -95,11 +96,23 @@ type CarvedMIMEMagicHit struct {
 }
 
 type CarvingRecoveryContext struct {
-	FreelistPageCount       int64                `json:"freelist_page_count"`
-	UnallocatedPageCount    int64                `json:"unallocated_page_count"`
-	RecoveredWALFrameRanges []WALFrameRange      `json:"recovered_wal_frame_ranges"`
-	RollbackJournalStatus   string               `json:"rollback_journal_status"`
-	CarvedMIMEMagicHits     []CarvedMIMEMagicHit `json:"carved_mime_magic_hits"`
+	FreelistPageCount        int64                `json:"freelist_page_count"`
+	UnallocatedPageCount     int64                `json:"unallocated_page_count"`
+	RecoveredWALFrameRanges  []WALFrameRange      `json:"recovered_wal_frame_ranges"`
+	RollbackJournalStatus    string               `json:"rollback_journal_status"`
+	CarvedMIMEMagicHits      []CarvedMIMEMagicHit `json:"carved_mime_magic_hits"`
+	BytesScanned             int64                `json:"bytes_scanned"`
+	RangesScanned            int64                `json:"ranges_scanned"`
+	WorkerCount              int                  `json:"worker_count"`
+	IOWaitMS                 int64                `json:"io_wait_ms"`
+	DurationMS               int64                `json:"duration_ms"`
+	BytesPerSec              float64              `json:"bytes_per_sec"`
+	BadBlocksSkipped         int64                `json:"bad_blocks_skipped"`
+	WALFramesRecovered       int64                `json:"wal_frames_recovered"`
+	FreelistPagesParsed      int64                `json:"freelist_pages_parsed"`
+	OverflowPagesParsed      int64                `json:"overflow_pages_parsed"`
+	UnallocatedRangesScanned int64                `json:"unallocated_ranges_scanned"`
+	CarveHitsByMIME          map[string]int64     `json:"carve_hits_by_mime"`
 }
 
 type AcquisitionManifest struct {
