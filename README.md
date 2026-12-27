@@ -96,6 +96,11 @@ The model cannot decide hash validity. The response is restricted to
 Quarantine is forced on when anomaly quarantine or acquisition errors require
 review.
 
+When `ArchiveOptions.OllamaTimeout` is non-positive, `OLLAMA_TIMEOUT` is parsed
+as a Go duration (for example, `180s` or `3m`). A positive explicit option
+takes precedence. If neither supplies a positive duration, triage uses its
+15-second default.
+
 Ollama triage includes schema version, prompt/model SHA-256 digests,
 redaction flags, confidence, and rationale. The model's output fields are
 validated, while prompt/model digest and redaction metadata are added by the

@@ -198,6 +198,14 @@ func ArchiveAndroidSQLiteWithOptions(databasePath, destinationDir string, option
 	if ollamaModel == "" {
 		ollamaModel = os.Getenv("OLLAMA_MODEL")
 	}
+	ollamaTimeout := options.OllamaTimeout
+	if ollamaTimeout <= 0 {
+		if rawTimeout := os.Getenv("OLLAMA_TIMEOUT"); rawTimeout != "" {
+			if parsed, parseErr := time.ParseDuration(rawTimeout); parseErr == nil && parsed > 0 {
+				ollamaTimeout = parsed
+			}
+		}
+	}
 	defer func() {
 		if result.ManifestSHA256 == "" || result.ChecksumFileSHA256 == "" {
 			return
@@ -206,7 +214,7 @@ func ArchiveAndroidSQLiteWithOptions(databasePath, destinationDir string, option
 			triage, triageErr := triageAcquisitionWithOllama(
 				ollamaEndpoint,
 				ollamaModel,
-				options.OllamaTimeout,
+				ollamaTimeout,
 				result,
 			)
 			if triageErr != nil {

@@ -501,6 +501,82 @@ func TestArchiveAndroidSQLiteAttachesOllamaTriage(t *testing.T) {
 	}
 }
 
+func TestArchiveAndroidSQLiteUsesOllamaTimeoutEnvironmentFallback(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		time.Sleep(40 * time.Millisecond)
+		response := ollamaChatResponse{}
+		response.Message.Content = `{
+			"artifact_class":"sqlite_database",
+			"recommended_carvers":["sqlite"],
+			"confidence":0.8,
+			"quarantine_recommended":false,
+			"rationale":"test"
+		}`
+		if err := json.NewEncoder(w).Encode(response); err != nil {
+			t.Errorf("encode Ollama response: %v", err)
+		}
+	}))
+	defer server.Close()
+
+	t.Setenv("OLLAMA_TIMEOUT", "1ms")
+	root := t.TempDir()
+	databasePath := filepath.Join(root, "messages.db")
+	if err := os.WriteFile(databasePath, []byte("database"), 0600); err != nil {
+		t.Fatalf("write database: %v", err)
+	}
+	_, err := ArchiveAndroidSQLiteWithOptions(
+		databasePath,
+		filepath.Join(root, "acquisition"),
+		ArchiveOptions{
+			OllamaEndpoint: server.URL,
+			OllamaModel:    "test-model",
+		},
+	)
+	if err == nil || !strings.Contains(err.Error(), "Client.Timeout") {
+		t.Fatalf("ArchiveAndroidSQLiteWithOptions() error = %v, want Ollama timeout", err)
+	}
+}
+
+func TestArchiveAndroidSQLitePrefersExplicitOllamaTimeout(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		time.Sleep(40 * time.Millisecond)
+		response := ollamaChatResponse{}
+		response.Message.Content = `{
+			"artifact_class":"sqlite_database",
+			"recommended_carvers":["sqlite"],
+			"confidence":0.8,
+			"quarantine_recommended":false,
+			"rationale":"test"
+		}`
+		if err := json.NewEncoder(w).Encode(response); err != nil {
+			t.Errorf("encode Ollama response: %v", err)
+		}
+	}))
+	defer server.Close()
+
+	t.Setenv("OLLAMA_TIMEOUT", "1ms")
+	root := t.TempDir()
+	databasePath := filepath.Join(root, "messages.db")
+	if err := os.WriteFile(databasePath, []byte("database"), 0600); err != nil {
+		t.Fatalf("write database: %v", err)
+	}
+	manifest, err := ArchiveAndroidSQLiteWithOptions(
+		databasePath,
+		filepath.Join(root, "acquisition"),
+		ArchiveOptions{
+			OllamaEndpoint: server.URL,
+			OllamaModel:    "test-model",
+			OllamaTimeout:  time.Second,
+		},
+	)
+	if err != nil {
+		t.Fatalf("ArchiveAndroidSQLiteWithOptions() error = %v", err)
+	}
+	if manifest.OllamaTriage == nil {
+		t.Fatal("Ollama triage is nil")
+	}
+}
+
 func TestParseLoopbackOllamaEndpointRejectsExternalHost(t *testing.T) {
 	if _, err := parseLoopbackOllamaEndpoint("http://example.com:11434"); err == nil {
 		t.Fatal("parseLoopbackOllamaEndpoint() accepted external host")
