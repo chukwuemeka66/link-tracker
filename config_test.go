@@ -2,6 +2,8 @@ package main
 
 import (
 	"encoding/base64"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -36,6 +38,7 @@ func loadFromMap(values map[string]string) (SuiteConfig, error) {
 }
 
 func TestLoadSuiteConfig(t *testing.T) {
+	t.Setenv("DOTENV_PATH", filepath.Join(t.TempDir(), "missing.env"))
 	values := validSuiteEnvironment()
 	for key, value := range values {
 		t.Setenv(key, value)
@@ -59,6 +62,93 @@ func TestLoadSuiteConfig(t *testing.T) {
 	}
 	if !config.SplunkHECInsecureSkipVerify {
 		t.Fatal("SplunkHECInsecureSkipVerify = false, want true")
+	}
+}
+
+func TestLoadSuiteConfigLoadsDotEnv(t *testing.T) {
+	path := filepath.Join(t.TempDir(), ".env")
+	var lines []string
+	for key, value := range validSuiteEnvironment() {
+		lines = append(lines, key+"="+value)
+	}
+	if err := os.WriteFile(path, []byte(strings.Join(lines, "\n")), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv("DOTENV_PATH", path)
+	for key := range validSuiteEnvironment() {
+		t.Setenv(key, "")
+		if err := os.Unsetenv(key); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	config, err := LoadSuiteConfig()
+	if err != nil {
+		t.Fatalf("LoadSuiteConfig() error = %v", err)
+	}
+	if config.CameraStreamURL != "http://mockcam:8080/stream" {
+		t.Fatalf("CameraStreamURL = %q", config.CameraStreamURL)
+	}
+}
+
+func TestLoadSuiteConfigProcessEnvironmentWins(t *testing.T) {
+	path := filepath.Join(t.TempDir(), ".env")
+	var lines []string
+	for key, value := range validSuiteEnvironment() {
+		lines = append(lines, key+"="+value)
+	}
+	if err := os.WriteFile(path, []byte(strings.Join(lines, "\n")), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv("DOTENV_PATH", path)
+	for key := range validSuiteEnvironment() {
+		t.Setenv(key, "")
+		if err := os.Unsetenv(key); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("CAMERA_STREAM_URL", "https://process.example/stream")
+
+	config, err := LoadSuiteConfig()
+	if err != nil {
+		t.Fatalf("LoadSuiteConfig() error = %v", err)
+	}
+	if config.CameraStreamURL != "https://process.example/stream" {
+		t.Fatalf("CameraStreamURL = %q, want process environment value", config.CameraStreamURL)
+	}
+}
+
+func TestLoadDotEnvMissingFileIsNonFatal(t *testing.T) {
+	if err := loadDotEnv(filepath.Join(t.TempDir(), "missing.env")); err != nil {
+		t.Fatalf("loadDotEnv() error = %v", err)
+	}
+}
+
+func TestLoadDotEnvRejectsMalformedLine(t *testing.T) {
+	t.Setenv("VALID", "")
+	if err := os.Unsetenv("VALID"); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), ".env")
+	if err := os.WriteFile(path, []byte("VALID=value\nBROKEN\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	err := loadDotEnv(path)
+	if err == nil || !strings.Contains(err.Error(), "line 2") {
+		t.Fatalf("loadDotEnv() error = %v, want malformed line error", err)
+	}
+}
+
+func TestParseDotEnvLineQuotedValue(t *testing.T) {
+	key, value, ok, err := parseDotEnvLine(`KEY="value # text with \"quote\"" # comment`)
+	if err != nil {
+		t.Fatalf("parseDotEnvLine() error = %v", err)
+	}
+	if !ok || key != "KEY" || value != `value # text with "quote"` {
+		t.Fatalf("parseDotEnvLine() = %q, %q, %t", key, value, ok)
 	}
 }
 

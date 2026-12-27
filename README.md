@@ -16,10 +16,13 @@ go test ./...
 
 ## Suite configuration
 
-`LoadSuiteConfig` reads and validates the core deployment settings from the
-process environment. Copy `.env.example` to a protected environment file, set
-the values in your secret manager or deployment platform, and never commit the
-resulting secrets. The package does not load `.env` files automatically.
+`LoadSuiteConfig` reads and validates the core deployment settings. It loads
+`.env` from the working directory, or from `DOTENV_PATH` when set. Variables
+already present in the process/container environment take precedence over
+`.env`, so Docker Compose environment entries and CI secrets win. A missing
+`.env` is ignored; malformed lines and read/permission errors are returned.
+Copy `.env.example` to a protected environment file, set the values in your
+secret manager or deployment platform, and never commit the resulting secrets.
 
 The configuration requires:
 
@@ -37,6 +40,22 @@ The configuration requires:
 The loader validates camera/HEC URLs, authorized targets, key length, positive
 snapshot intervals, dashboard listen addresses, and boolean TLS settings. It
 does not create directories or persist secrets.
+
+## Container quickstart
+
+The repository includes a multi-stage `Dockerfile` and `compose.yml`. The
+container loads the environment from `.env`, mounts the configured evidence
+and output paths, and exposes the dashboard on port 8080.
+
+```sh
+docker compose up -d --build
+docker compose logs -f cctv-monitor
+docker compose ps -a
+```
+
+The dashboard serves `/healthz`, `/readyz`, and snapshot files under
+`/snapshots/`. The current entrypoint validates configuration and serves the
+dashboard; camera capture and forensic processing remain separate workflows.
 
 ## Android SQLite acquisition
 

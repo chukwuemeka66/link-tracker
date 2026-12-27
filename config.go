@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"unicode"
 )
 
 type SuiteConfig struct {
@@ -34,7 +35,132 @@ type SuiteConfig struct {
 type envLookup func(string) (string, bool)
 
 func LoadSuiteConfig() (SuiteConfig, error) {
+	dotenvPath := os.Getenv("DOTENV_PATH")
+	if dotenvPath == "" {
+		dotenvPath = ".env"
+	}
+	if err := loadDotEnv(dotenvPath); err != nil {
+		return SuiteConfig{}, fmt.Errorf("load %s: %w", dotenvPath, err)
+	}
 	return loadSuiteConfig(os.LookupEnv)
+}
+
+func loadDotEnv(path string) error {
+	content, err := os.ReadFile(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+
+	lines := strings.Split(strings.ReplaceAll(string(content), "\r\n", "\n"), "\n")
+	for index, line := range lines {
+		key, value, ok, err := parseDotEnvLine(strings.TrimPrefix(line, "\ufeff"))
+		if err != nil {
+			return fmt.Errorf("line %d: %w", index+1, err)
+		}
+		if !ok {
+			continue
+		}
+		if _, exists := os.LookupEnv(key); exists {
+			continue
+		}
+		if err := os.Setenv(key, value); err != nil {
+			return fmt.Errorf("set %s: %w", key, err)
+		}
+	}
+	return nil
+}
+
+func parseDotEnvLine(line string) (key, value string, ok bool, err error) {
+	line = strings.TrimSpace(line)
+	if line == "" || strings.HasPrefix(line, "#") {
+		return "", "", false, nil
+	}
+	if strings.HasPrefix(line, "export ") {
+		line = strings.TrimSpace(strings.TrimPrefix(line, "export "))
+	}
+
+	separator := strings.IndexByte(line, '=')
+	if separator <= 0 {
+		return "", "", false, fmt.Errorf("expected KEY=VALUE")
+	}
+	key = strings.TrimSpace(line[:separator])
+	if !validEnvKey(key) {
+		return "", "", false, fmt.Errorf("invalid environment key %q", key)
+	}
+
+	value = strings.TrimSpace(line[separator+1:])
+	if value == "" {
+		return key, "", true, nil
+	}
+	if value[0] == '\'' || value[0] == '"' {
+		quote := value[0]
+		end := findClosingQuote(value, quote)
+		if end < 0 {
+			return "", "", false, fmt.Errorf("unterminated quoted value for %s", key)
+		}
+		raw := value[1:end]
+		trailing := strings.TrimSpace(value[end+1:])
+		if trailing != "" && !strings.HasPrefix(trailing, "#") {
+			return "", "", false, fmt.Errorf("unexpected text after quoted value for %s", key)
+		}
+		if quote == '"' {
+			unquoted, unquoteErr := strconv.Unquote(`"` + raw + `"`)
+			if unquoteErr != nil {
+				return "", "", false, fmt.Errorf("invalid quoted value for %s: %w", key, unquoteErr)
+			}
+			value = unquoted
+		} else {
+			value = raw
+		}
+		return key, value, true, nil
+	}
+
+	for index, char := range value {
+		if char == '#' && (index == 0 || unicode.IsSpace(rune(value[index-1]))) {
+			value = strings.TrimSpace(value[:index])
+			break
+		}
+	}
+	return key, value, true, nil
+}
+
+func findClosingQuote(value string, quote byte) int {
+	for index := 1; index < len(value); index++ {
+		if value[index] != quote {
+			continue
+		}
+		if quote == '\'' {
+			return index
+		}
+		backslashes := 0
+		for prior := index - 1; prior > 0 && value[prior] == '\\'; prior-- {
+			backslashes++
+		}
+		if backslashes%2 == 0 {
+			return index
+		}
+	}
+	return -1
+}
+
+func validEnvKey(key string) bool {
+	if key == "" {
+		return false
+	}
+	for index, char := range key {
+		if (char < 'A' || char > 'Z') &&
+			(char < 'a' || char > 'z') &&
+			(char < '0' || char > '9') && char != '_' {
+			return false
+		}
+		if index == 0 && char >= '0' && char <= '9' {
+			return false
+		}
+	}
+	return true
 }
 
 func loadSuiteConfig(lookup envLookup) (SuiteConfig, error) {
