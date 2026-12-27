@@ -36,7 +36,12 @@ func loadFromMap(values map[string]string) (SuiteConfig, error) {
 }
 
 func TestLoadSuiteConfig(t *testing.T) {
-	config, err := loadFromMap(validSuiteEnvironment())
+	values := validSuiteEnvironment()
+	for key, value := range values {
+		t.Setenv(key, value)
+	}
+
+	config, err := LoadSuiteConfig()
 	if err != nil {
 		t.Fatalf("loadSuiteConfig() error = %v", err)
 	}
