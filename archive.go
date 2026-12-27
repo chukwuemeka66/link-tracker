@@ -583,7 +583,7 @@ func copyAcquisitionFileWithOptions(
 			return AcquisitionFile{}, fmt.Errorf("hash archived %s file: %w", kind, err)
 		}
 		match := constantTimeDigestEqual(copiedHash, sourceHash)
-		file.VerifySHA256 = copiedHash
+ 		file.VerifySHA256 = copiedHash
 		file.HashMatchBool = &match
 		if !match {
 			return AcquisitionFile{}, fmt.Errorf("archived %s hash does not match source", kind)
