@@ -1,23 +1,88 @@
 services:
-  cctv-monitor:
+  ollama:
+    image: ollama/ollama:0.32.5
+    environment:
+      OLLAMA_HOST: "0.0.0.0:11434"
+      OLLAMA_KEEP_ALIVE: "5m"
+      OLLAMA_NUM_PARALLEL: "2"
+      OLLAMA_MAX_QUEUE: "128"
+    volumes:
+      - ollama_models:/root/.ollama
+    networks:
+      - ai_net
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+
+  suite:
     build:
       context: .
       dockerfile: Dockerfile
     env_file:
       - .env
+    environment:
+      DOTENV_PATH: "/run/config/.env"
+      CAMERA_STREAM_URL: "${CAMERA_STREAM_URL}"
+      AUTHORIZED_TARGETS: "${AUTHORIZED_TARGETS}"
+      SOURCE_IMAGE_PATHS: "${SOURCE_IMAGE_PATHS}"
+      SOURCE_DISK_PATHS: "${SOURCE_DISK_PATHS}"
+      SNAPSHOT_DIR: "/data/snapshots"
+      SNAPSHOT_INTERVAL_SEC: "${SNAPSHOT_INTERVAL_SEC:-30}"
+      DASHBOARD_ADDR: "0.0.0.0:8080"
+      CARVED_ARTIFACT_DIR: "/data/carved"
+      SQLITE_OUTPUT_DIR: "/data/sqlite"
+      ARCHIVE_OUTPUT_DIR: "/data/archive"
+      AES_256_GCM_KEY_BASE64: "${AES_256_GCM_KEY_BASE64}"
+      API_AUTH_TOKEN: "${API_AUTH_TOKEN}"
+      DASHBOARD_AUTH_TOKEN: "${DASHBOARD_AUTH_TOKEN}"
+      SPLUNK_HEC_URL: "${SPLUNK_HEC_URL}"
+      SPLUNK_HEC_TOKEN: "${SPLUNK_HEC_TOKEN}"
+      SPLUNK_HEC_INDEX: "${SPLUNK_HEC_INDEX}"
+      SPLUNK_HEC_INSECURE_SKIP_VERIFY: "false"
+      OLLAMA_URL: "http://ollama:11434"
+      OLLAMA_ENDPOINT: "http://ollama:11434"
+      OLLAMA_TIMEOUT: "${OLLAMA_TIMEOUT:-60s}"
     ports:
-      - "8080:8080"
+      - "127.0.0.1:8080:8080"
     volumes:
-      - ./data/images:/data/images
-      - ./data/disks:/data/disks
-      - ./data/snapshots:/data/snapshots
-      - ./data/carved:/data/carved
-      - ./data/sqlite:/data/sqlite
-      - ./data/archive:/data/archive
+      - ./data/images:/data/images:ro
+      - ./data/disks:/data/disks:ro
+      - snapshots_data:/data/snapshots
+      - carved_data:/data/carved
+      - sqlite_data:/data/sqlite
+      - archive_data:/data/archive
+    networks:
+      - ingest_net
+      - ai_net
+      - siem_net
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=256m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     healthcheck:
       test: ["CMD", "/usr/local/bin/link-tracker", "--healthcheck"]
       interval: 10s
       timeout: 5s
       retries: 5
       start_period: 5s
+    depends_on:
+      - ollama
     restart: unless-stopped
+
+networks:
+  ingest_net:
+  ai_net:
+    internal: true
+  siem_net:
+
+volumes:
+  ollama_models:
+  snapshots_data:
+  carved_data:
+  sqlite_data:
+  archive_data:

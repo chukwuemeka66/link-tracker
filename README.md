@@ -49,10 +49,12 @@ and output paths, and exposes the dashboard on port 8080.
 
 ```sh
 docker compose up -d --build
-docker compose logs -f cctv-monitor
+docker compose logs -f suite
 docker compose ps -a
 ```
 
+The suite connects to the private Ollama network, exposes the dashboard only
+on loopback, and uses segmented networks and hardened container settings.
 The dashboard serves `/healthz`, `/readyz`, and snapshot files under
 `/snapshots/`. The current entrypoint validates configuration and serves the
 dashboard; camera capture and forensic processing remain separate workflows.
