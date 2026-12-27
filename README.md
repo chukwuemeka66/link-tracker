@@ -14,6 +14,30 @@ Run the tests with:
 go test ./...
 ```
 
+## Suite configuration
+
+`LoadSuiteConfig` reads and validates the core deployment settings from the
+process environment. Copy `.env.example` to a protected environment file, set
+the values in your secret manager or deployment platform, and never commit the
+resulting secrets. The package does not load `.env` files automatically.
+
+The configuration requires:
+
+- `CAMERA_STREAM_URL` (`rtsp`, `http`, or `https`)
+- `AUTHORIZED_TARGETS` (comma-separated CIDR ranges or hostnames)
+- At least one of `SOURCE_IMAGE_PATHS` or `SOURCE_DISK_PATHS`
+- `SNAPSHOT_DIR`, `SNAPSHOT_INTERVAL_SEC`, `DASHBOARD_ADDR`,
+  `CARVED_ARTIFACT_DIR`, `SQLITE_OUTPUT_DIR`, and
+  `ARCHIVE_OUTPUT_DIR`
+- `AES_256_GCM_KEY_BASE64`, a base64-encoded 32-byte AES-256-GCM key
+- `API_AUTH_TOKEN` and `DASHBOARD_AUTH_TOKEN`
+- `SPLUNK_HEC_URL`, `SPLUNK_HEC_TOKEN`, `SPLUNK_HEC_INDEX`, and
+  `SPLUNK_HEC_INSECURE_SKIP_VERIFY`
+
+The loader validates camera/HEC URLs, authorized targets, key length, positive
+snapshot intervals, dashboard listen addresses, and boolean TLS settings. It
+does not create directories or persist secrets.
+
 ## Android SQLite acquisition
 
 Archive a database together with any existing `-wal` and `-shm` sidecars:
