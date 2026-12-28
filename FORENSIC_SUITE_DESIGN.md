@@ -133,6 +133,32 @@ The existing `CarveOptions.Signatures []MagicSignature` can remain for
 compatibility, while new callers use `CarveSignature`. `CarveOptions` should
 also expose `Alignment`, `ChunkOverlap`, and `MaxCarveSize`.
 
+The initial signature catalog is:
+
+| Format | Extension | Header hex | Footer / trailer hex | Max carve bytes | Overlap / alignment |
+|---|---|---|---|---:|---:|
+| JPEG | `.jpg` | `FFD8FF` | `FFD9` | 67,108,864 (64 MiB) | 512 B |
+| PNG | `.png` | `89504E470D0A1A0A` | `49454E44AE426082` | 67,108,864 (64 MiB) | 512 B |
+| PDF | `.pdf` | `255044462D` | `2525454F46` | 134,217,728 (128 MiB) | 512 B |
+| SQLite 3 | `.sqlite` | `53514C69746520666F726D6174203300` | Page-size multiple | 268,435,456 (256 MiB) | 4096 B |
+| ZIP / OOXML / APK | `.zip` | `504B0304` | `504B0506` | 536,870,912 (512 MiB) | 512 B |
+
+The catalog values are normative. `MaxCarveSize` is an inclusive upper bound
+for a recovered artifact. The overlap/alignment value is the required scan
+alignment; a range may overlap the previous range by this amount only when
+the carve algorithm uses overlapping ranges.
+
+For SQLite, a valid trailer is not a fixed byte sequence. A candidate ends at
+the first page boundary that satisfies the database page size and the
+configured maximum size. The database header's page-size field must be
+validated before accepting this boundary.
+
+For ZIP-based formats, `504B0506` is the EOCD signature. The EOCD record has
+a variable-length comment, so the footer match must parse the EOCD record and
+validate the comment length before the artifact is accepted. A ZIP archive
+with a central-directory offset or size that exceeds the candidate range is
+invalid.
+
 ### Output
 
 Use `CarveResult` plus `CarvedMIMEMagicHit`. A hit contains:
