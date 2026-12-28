@@ -30,6 +30,8 @@ type SuiteConfig struct {
 	SplunkHECToken              string
 	SplunkHECIndex              string
 	SplunkHECInsecureSkipVerify bool
+	OllamaHost                  string
+	OllamaModel                 string
 }
 
 type envLookup func(string) (string, bool)
@@ -254,9 +256,15 @@ func loadSuiteConfig(lookup envLookup) (SuiteConfig, error) {
 	if err != nil {
 		return SuiteConfig{}, err
 	}
+	if len(apiAuthToken) < 32 {
+		return SuiteConfig{}, fmt.Errorf("API_AUTH_TOKEN must be at least 32 characters")
+	}
 	dashboardAuthToken, err := requiredEnv(lookup, "DASHBOARD_AUTH_TOKEN")
 	if err != nil {
 		return SuiteConfig{}, err
+	}
+	if len(dashboardAuthToken) < 32 {
+		return SuiteConfig{}, fmt.Errorf("DASHBOARD_AUTH_TOKEN must be at least 32 characters")
 	}
 
 	splunkHECURL, err := requiredEnv(lookup, "SPLUNK_HEC_URL")
@@ -283,6 +291,21 @@ func loadSuiteConfig(lookup envLookup) (SuiteConfig, error) {
 		return SuiteConfig{}, fmt.Errorf("SPLUNK_HEC_INSECURE_SKIP_VERIFY must be true or false")
 	}
 
+	ollamaHost, err := requiredEnv(lookup, "OLLAMA_HOST")
+	if err != nil {
+		return SuiteConfig{}, err
+	}
+	if err := validateOllamaHost(ollamaHost); err != nil {
+		return SuiteConfig{}, fmt.Errorf("OLLAMA_HOST: %w", err)
+	}
+	ollamaModel, err := requiredEnv(lookup, "OLLAMA_MODEL")
+	if err != nil {
+		return SuiteConfig{}, err
+	}
+	if err := validateOllamaModel(ollamaModel); err != nil {
+		return SuiteConfig{}, fmt.Errorf("OLLAMA_MODEL: %w", err)
+	}
+
 	return SuiteConfig{
 		CameraStreamURL:             cameraStreamURL,
 		AuthorizedTargets:           authorizedTargets,
@@ -301,6 +324,8 @@ func loadSuiteConfig(lookup envLookup) (SuiteConfig, error) {
 		SplunkHECToken:              splunkHECToken,
 		SplunkHECIndex:              splunkHECIndex,
 		SplunkHECInsecureSkipVerify: splunkHECInsecureSkipVerify,
+		OllamaHost:                  ollamaHost,
+		OllamaModel:                 ollamaModel,
 	}, nil
 }
 
@@ -352,6 +377,27 @@ func validateSplunkHECURL(rawURL string) error {
 	}
 	if parsed.Scheme != "http" && parsed.Scheme != "https" {
 		return fmt.Errorf("HEC URL must use http or https")
+	}
+	return nil
+}
+
+func validateOllamaHost(rawURL string) error {
+	parsed, err := url.Parse(rawURL)
+	if err != nil || parsed.Host == "" {
+		return fmt.Errorf("invalid Ollama host")
+	}
+	if parsed.Scheme != "http" && parsed.Scheme != "https" {
+		return fmt.Errorf("Ollama host must use http or https")
+	}
+	if parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
+		return fmt.Errorf("Ollama host must not contain credentials, a query, or a fragment")
+	}
+	return nil
+}
+
+func validateOllamaModel(model string) error {
+	if len(model) > 256 || strings.ContainsAny(model, " \t\r\n") {
+		return fmt.Errorf("invalid Ollama model tag")
 	}
 	return nil
 }

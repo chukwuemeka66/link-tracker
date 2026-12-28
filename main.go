@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/subtle"
 	"errors"
 	"flag"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"strings"
 	"time"
 )
 
@@ -82,21 +84,35 @@ func dashboardHandler(config SuiteConfig) http.Handler {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("ready\n"))
 	})
-	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+	mux.Handle("/", requireBearerToken(config.DashboardAuthToken, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/" {
 			http.NotFound(w, r)
 			return
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		_, _ = w.Write([]byte(`<!doctype html><html><body><h1>Link Tracker</h1><img src="/snapshots/latest.jpg" alt="Latest snapshot"></body></html>`))
-	})
+	})))
 
 	snapshotHandler := http.FileServer(http.Dir(config.SnapshotDir))
-	mux.Handle("/snapshots/", http.StripPrefix("/snapshots/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	mux.Handle("/snapshots/", requireBearerToken(config.DashboardAuthToken, http.StripPrefix("/snapshots/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		snapshotHandler.ServeHTTP(w, r)
-	})))
+	}))))
 	return mux
+}
+
+func requireBearerToken(expected string, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		const prefix = "Bearer "
+		value := r.Header.Get("Authorization")
+		if len(value) <= len(prefix) || !strings.HasPrefix(value, prefix) ||
+			subtle.ConstantTimeCompare([]byte(value[len(prefix):]), []byte(expected)) != 1 {
+			w.Header().Set("WWW-Authenticate", "Bearer")
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 func runHealthcheck() error {

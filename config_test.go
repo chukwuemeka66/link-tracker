@@ -21,12 +21,14 @@ func validSuiteEnvironment() map[string]string {
 		"SQLITE_OUTPUT_DIR":               "/mnt/output/sqlite",
 		"ARCHIVE_OUTPUT_DIR":              "/mnt/output/archive",
 		"AES_256_GCM_KEY_BASE64":          base64.StdEncoding.EncodeToString([]byte(strings.Repeat("k", 32))),
-		"API_AUTH_TOKEN":                  "api-token",
-		"DASHBOARD_AUTH_TOKEN":            "dashboard-token",
+		"API_AUTH_TOKEN":                  strings.Repeat("a", 32),
+		"DASHBOARD_AUTH_TOKEN":            strings.Repeat("d", 32),
 		"SPLUNK_HEC_URL":                  "https://splunk.example:8088/services/collector/event",
 		"SPLUNK_HEC_TOKEN":                "hec-token",
 		"SPLUNK_HEC_INDEX":                "camera_events",
 		"SPLUNK_HEC_INSECURE_SKIP_VERIFY": "true",
+		"OLLAMA_HOST":                     "http://ollama:11434",
+		"OLLAMA_MODEL":                    "llama3.2:3b",
 	}
 }
 
@@ -62,6 +64,12 @@ func TestLoadSuiteConfig(t *testing.T) {
 	}
 	if !config.SplunkHECInsecureSkipVerify {
 		t.Fatal("SplunkHECInsecureSkipVerify = false, want true")
+	}
+	if config.OllamaHost != "http://ollama:11434" {
+		t.Fatalf("OllamaHost = %q", config.OllamaHost)
+	}
+	if config.OllamaModel != "llama3.2:3b" {
+		t.Fatalf("OllamaModel = %q", config.OllamaModel)
 	}
 }
 
@@ -199,6 +207,27 @@ func TestLoadSuiteConfigRejectsInvalidValues(t *testing.T) {
 				values["SPLUNK_HEC_INSECURE_SKIP_VERIFY"] = "sometimes"
 			},
 			want: "SPLUNK_HEC_INSECURE_SKIP_VERIFY",
+		},
+		{
+			name: "invalid Ollama host",
+			mutate: func(values map[string]string) {
+				values["OLLAMA_HOST"] = "ollama:11434"
+			},
+			want: "OLLAMA_HOST",
+		},
+		{
+			name: "invalid Ollama model",
+			mutate: func(values map[string]string) {
+				values["OLLAMA_MODEL"] = "llama 3.2"
+			},
+			want: "OLLAMA_MODEL",
+		},
+		{
+			name: "short API token",
+			mutate: func(values map[string]string) {
+				values["API_AUTH_TOKEN"] = "short"
+			},
+			want: "API_AUTH_TOKEN",
 		},
 	}
 

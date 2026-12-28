@@ -40,10 +40,13 @@ The configuration requires:
 - `API_AUTH_TOKEN` and `DASHBOARD_AUTH_TOKEN`
 - `SPLUNK_HEC_URL`, `SPLUNK_HEC_TOKEN`, `SPLUNK_HEC_INDEX`, and
   `SPLUNK_HEC_INSECURE_SKIP_VERIFY`
+- `OLLAMA_HOST`, a reachable HTTP(S) Ollama endpoint, and `OLLAMA_MODEL`,
+  a model tag such as `llama3.2:3b`
 
 The loader validates camera/HEC URLs, authorized targets, key length, positive
 snapshot intervals, dashboard listen addresses, and boolean TLS settings. It
-does not create directories or persist secrets.
+also requires auth tokens of at least 32 characters and validates the Ollama
+endpoint/model. It does not create directories or persist secrets.
 
 ## Container quickstart
 
@@ -55,6 +58,7 @@ The compose stack also runs Ollama in local/offline mode and exposes the
 optional CCTV monitor on host port 8081. The suite remains on host port 8080,
 so the two services do not collide. `OLLAMA_NO_CLOUD=true` disables cloud
 model/tag hydration; the named `ollama_models` volume persists local models.
+The `ollama-model-puller` service pulls `OLLAMA_MODEL` before the suite starts.
 
 ```sh
 docker compose up -d --build

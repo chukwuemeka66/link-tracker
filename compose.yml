@@ -23,6 +23,21 @@ services:
       - no-new-privileges:true
     restart: unless-stopped
 
+  ollama-model-puller:
+    image: ollama/ollama:0.32.5
+    entrypoint: ["/bin/ollama"]
+    command: ["pull", "${OLLAMA_MODEL:-llama3.2:3b}"]
+    environment:
+      OLLAMA_HOST: "${OLLAMA_HOST:-http://ollama:11434}"
+    volumes:
+      - ollama_models:/root/.ollama
+    networks:
+      - ai_net
+    depends_on:
+      ollama:
+        condition: service_healthy
+    restart: "no"
+
   suite:
     build:
       context: .
@@ -48,6 +63,8 @@ services:
       SPLUNK_HEC_TOKEN: "${SPLUNK_HEC_TOKEN}"
       SPLUNK_HEC_INDEX: "${SPLUNK_HEC_INDEX}"
       SPLUNK_HEC_INSECURE_SKIP_VERIFY: "false"
+      OLLAMA_HOST: "${OLLAMA_HOST:-http://ollama:11434}"
+      OLLAMA_MODEL: "${OLLAMA_MODEL:-llama3.2:3b}"
       OLLAMA_URL: "http://ollama:11434"
       OLLAMA_ENDPOINT: "http://ollama:11434"
       OLLAMA_TIMEOUT: "${OLLAMA_TIMEOUT:-180s}"
@@ -81,6 +98,8 @@ services:
     depends_on:
       ollama:
         condition: service_healthy
+      ollama-model-puller:
+        condition: service_completed_successfully
     restart: unless-stopped
 
   cctv-monitor:
@@ -93,7 +112,14 @@ services:
     networks:
       - ingest_net
     depends_on:
-      - mockcam
+      mockcam:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget --spider -q -T 2 http://127.0.0.1:8080/healthz"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
     read_only: true
     tmpfs:
       - /app/alerts:rw,noexec,nosuid,size=64m
@@ -105,6 +131,12 @@ services:
 
   mockcam:
     image: cctv-monitor-mockcam:latest
+    healthcheck:
+      test: ["CMD-SHELL", "wget --spider -q -T 2 http://127.0.0.1:9080/mjpeg"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 5s
     networks:
       - ingest_net
     read_only: true
