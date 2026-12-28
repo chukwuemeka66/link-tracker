@@ -6,10 +6,17 @@ services:
       OLLAMA_KEEP_ALIVE: "5m"
       OLLAMA_NUM_PARALLEL: "2"
       OLLAMA_MAX_QUEUE: "128"
+      OLLAMA_NO_CLOUD: "true"
     volumes:
       - ollama_models:/root/.ollama
     networks:
       - ai_net
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
     cap_drop:
       - ALL
     security_opt:
@@ -43,12 +50,13 @@ services:
       SPLUNK_HEC_INSECURE_SKIP_VERIFY: "false"
       OLLAMA_URL: "http://ollama:11434"
       OLLAMA_ENDPOINT: "http://ollama:11434"
-      OLLAMA_TIMEOUT: "${OLLAMA_TIMEOUT:-60s}"
+      OLLAMA_TIMEOUT: "${OLLAMA_TIMEOUT:-180s}"
     ports:
       - "127.0.0.1:8080:8080"
     volumes:
       - ./data/images:/data/images:ro
       - ./data/disks:/data/disks:ro
+      - ./.env:/run/config/.env:ro
       - snapshots_data:/data/snapshots
       - carved_data:/data/carved
       - sqlite_data:/data/sqlite
@@ -71,7 +79,39 @@ services:
       retries: 5
       start_period: 5s
     depends_on:
-      - ollama
+      ollama:
+        condition: service_healthy
+    restart: unless-stopped
+
+  cctv-monitor:
+    image: boniface66/cctv-monitor:latest
+    environment:
+      CAM_MJPEG_URL: "http://mockcam:9080/mjpeg"
+      CAM_RTSP_URL: "rtsp://mockcam:554/stream1"
+    ports:
+      - "127.0.0.1:8081:8080"
+    networks:
+      - ingest_net
+    depends_on:
+      - mockcam
+    read_only: true
+    tmpfs:
+      - /app/alerts:rw,noexec,nosuid,size=64m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+
+  mockcam:
+    image: cctv-monitor-mockcam:latest
+    networks:
+      - ingest_net
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     restart: unless-stopped
 
 networks:
