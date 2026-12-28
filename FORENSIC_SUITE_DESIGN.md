@@ -195,6 +195,20 @@ The existing `ArchiveOptions.SourceProvenance`, `StorageCryptoContext`, and
 must carry the case ID and timezone offset. `ArchiveOptions` must carry the
 chain-of-custody identifier through a new `ChainOfCustodyID` field.
 
+SQLite WAL parsing uses:
+
+| Structure | Signature / offset | Key fields to parse first | Safe mode default |
+|---|---|---|---|
+| SQLite WAL | `-wal` header magic `377F0682` or `377F0683` | Page size, salt1/salt2, checksum1/checksum2, frame commit count | Copy snapshot before read |
+
+The WAL parser must copy a snapshot of the database and all relevant sidecars
+before opening the copied database for recovery. The snapshot must include
+the `-wal` file and, when present, the `-shm` file. The parser must validate
+the WAL magic, page size, salt values, and frame checksum fields before
+accepting a frame. The frame commit count identifies a committed transaction;
+frames without a valid commit marker must be reported as uncommitted or
+unallocated recovery evidence, not promoted to an allocated record.
+
 ### Output
 
 Emit `AcquisitionManifest` with the existing file, SQLite, WAL, journal,
@@ -228,6 +242,29 @@ Use a `PartitionRecoveryOptions` object with:
 
 The source image must be opened read-only. A write is allowed only after a
 candidate table passes validation and `dry_run` is false.
+
+The partition-table parser uses the following structure catalog:
+
+| Structure | Signature / offset | Key fields to parse first | Safe mode default |
+|---|---|---|---|
+| MBR | Offset 510 (`0x1FE`): `55AA` | Four primary slots at offsets 446..509: CHS, type, LBA start, sector count | Read-only / diff only |
+| Protective MBR | LBA 0, partition type `0xEE` | Confirms GPT presence before scanning LBA 1 | Read-only / diff only |
+| GPT header | LBA 1, offset 0: `4546492050415254` (`EFI PART`) | Revision, header CRC32, current/backup LBA, entry count, partition-array CRC32 | Read-only / diff only |
+
+The parser must follow this order:
+
+1. Read the MBR at LBA 0 and validate the `55AA` signature.
+2. Parse the four primary slots and validate their bounds and sector counts.
+3. If a partition slot has type `0xEE`, treat it as a protective MBR and
+   validate the GPT header at LBA 1 before scanning GPT entries.
+4. Validate the GPT header signature, revision, header CRC32, current/backup
+   LBAs, entry count, and partition-array CRC32.
+5. Generate a candidate table diff only after all required checks pass.
+
+The parser must not infer GPT from a protective-MBR type alone. A GPT header
+with an invalid CRC32 or inconsistent current/backup LBA is rejected. The
+safe-mode default is read-only/diff-only; writing requires an explicit
+non-dry-run request and a valid pre-write backup.
 
 ### Output
 

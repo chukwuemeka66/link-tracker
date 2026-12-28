@@ -148,3 +148,31 @@ func emitWazuhAcquisitionEvent(
 	}
 	return nil
 }
+
+func emitWazuhTelemetryEvent(logPath string, event TelemetryEnvelope) error {
+	line, err := json.Marshal(event)
+	if err != nil {
+		return fmt.Errorf("encode Wazuh telemetry event: %w", err)
+	}
+	line = append(line, '\n')
+
+	if err := os.MkdirAll(filepath.Dir(logPath), 0700); err != nil {
+		return fmt.Errorf("create Wazuh log directory: %w", err)
+	}
+	file, err := os.OpenFile(logPath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0600)
+	if err != nil {
+		return fmt.Errorf("open Wazuh log: %w", err)
+	}
+	if _, err := file.Write(line); err != nil {
+		_ = file.Close()
+		return fmt.Errorf("write Wazuh log: %w", err)
+	}
+	if err := file.Sync(); err != nil {
+		_ = file.Close()
+		return fmt.Errorf("sync Wazuh log: %w", err)
+	}
+	if err := file.Close(); err != nil {
+		return fmt.Errorf("close Wazuh log: %w", err)
+	}
+	return nil
+}
