@@ -2,6 +2,10 @@
 
 A standalone Go package for creating tracking links and recording click requests.
 
+See [Forensic Software Suite Design](FORENSIC_SUITE_DESIGN.md) for the
+per-job input and evidence-output contracts for data recovery, carving,
+digital/mobile forensics, partition recovery, and backup/restore.
+
 ## Usage
 
 ```go
